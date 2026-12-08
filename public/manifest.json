@@ -1,0 +1,18 @@
+{
+  "name": "Web Note",
+  "short_name": "Web Note",
+  "description": "1인 전용 개인용 웹 쪽지 및 메모 시스템",
+  "start_url": "/notes",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#132238",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
