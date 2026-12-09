@@ -15,6 +15,8 @@ import {
   Info,
   Eye,
   EyeOff,
+  Bell,
+  BellOff,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import type { Folder, NoteWithDetails } from '@/types/database';
@@ -34,6 +36,19 @@ import { useDialog } from '@/components/DialogProvider';
 interface SettingsWorkspaceProps {
   userId: string;
   userEmail: string;
+}
+
+function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding)
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray.buffer;
 }
 
 export function SettingsWorkspace({
@@ -80,6 +95,128 @@ export function SettingsWorkspace({
 
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [pwaGuideOpen, setPwaGuideOpen] = useState(false);
+
+  // Web Push 알림 구독 상태
+  const [pushSupported, setPushSupported] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMsg, setPushMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window) ||
+      !('Notification' in window)
+    ) {
+      return;
+    }
+    navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((sub) => {
+        setPushSupported(true);
+        setPushSubscribed(Boolean(sub));
+      })
+      .catch(() => {
+        // ignore sw errors
+      });
+  }, []);
+
+  const handleTogglePush = async () => {
+    if (!pushSupported || pushBusy) return;
+    setPushBusy(true);
+    setPushMsg(null);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+
+      if (existing) {
+        const endpoint = existing.endpoint;
+        await existing.unsubscribe();
+        await fetch('/api/push/subscribe', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint }),
+        });
+        setPushSubscribed(false);
+        setPushMsg('이 기기의 푸시 알림이 해제되었습니다.');
+      } else {
+        const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+        if (!vapidKey) {
+          setPushMsg(
+            'NEXT_PUBLIC_VAPID_PUBLIC_KEY 환경변수가 설정되지 않았습니다.'
+          );
+          return;
+        }
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          setPushMsg(
+            '브라우저 알림 권한이 차단되어 있습니다. 사이트 설정에서 알림을 허용해 주세요.'
+          );
+          return;
+        }
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        });
+        const json = sub.toJSON();
+        const res = await fetch('/api/push/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: json.keys,
+          }),
+        });
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(errData.error || '구독 저장에 실패했습니다.');
+        }
+        setPushSubscribed(true);
+        setPushMsg('이 기기에서 푸시 알림을 받을 수 있도록 설정되었습니다.');
+      }
+    } catch (err) {
+      setPushMsg(formatErrorMessage(err));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    if (!pushSubscribed || pushBusy) return;
+    setPushBusy(true);
+    setPushMsg(null);
+    try {
+      const res = await fetch('/api/push/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Web Note 테스트 알림',
+          body: 'PC 및 모바일 푸시 알림이 정상 동작하고 있습니다.',
+          url: '/notes',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sent?: number;
+        configured?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || '테스트 알림 발송에 실패했습니다.');
+      }
+      if (data.configured === false) {
+        setPushMsg('서버 VAPID 환경변수가 설정되지 않았습니다.');
+      } else {
+        setPushMsg(`테스트 알림을 발송했습니다. (수신 기기 ${data.sent ?? 0}대)`);
+      }
+    } catch (err) {
+      setPushMsg(formatErrorMessage(err));
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const loadData = useCallback(async () => {
     try {
@@ -613,6 +750,58 @@ export function SettingsWorkspace({
                     )}
                   />
                 </button>
+              </div>
+
+              {/* 푸시 알림 설정 (VAPID Web Push) */}
+              <div className="py-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                      실시간 푸시 알림 (PC / 모바일)
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      다른 기기에서 새 쪽지를 저장하거나 공유받으면 알림을
+                      받습니다. (iOS는 홈 화면에 추가한 앱에서 켜주세요.)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {pushSubscribed && (
+                      <button
+                        type="button"
+                        disabled={pushBusy}
+                        onClick={() => void handleTestPush()}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        테스트 알림
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!pushSupported || pushBusy}
+                      onClick={() => void handleTogglePush()}
+                      className={cn(
+                        'px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50',
+                        pushSubscribed
+                          ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-300 dark:hover:bg-slate-600'
+                          : 'bg-[#148F77] hover:bg-[#0D9488] text-white'
+                      )}
+                    >
+                      {pushBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : pushSubscribed ? (
+                        <BellOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Bell className="w-3.5 h-3.5" />
+                      )}
+                      {pushSubscribed ? '알림 끄기' : '알림 켜기'}
+                    </button>
+                  </div>
+                </div>
+                {pushMsg && (
+                  <p className="text-xs text-[#148F77] font-medium">
+                    {pushMsg}
+                  </p>
+                )}
               </div>
 
               {/* PWA 설치 버튼 */}

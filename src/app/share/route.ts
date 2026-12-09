@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { MAX_ATTACHMENTS_PER_NOTE, MAX_FILE_SIZE_BYTES } from '@/lib/utils';
+import { sendPushNotificationToUser } from '@/lib/webPush';
 
 function escapeHtml(value: string): string {
   return value
@@ -109,6 +110,18 @@ export async function POST(request: NextRequest) {
       });
     }
   }
+
+  await sendPushNotificationToUser(
+    user.id,
+    {
+      title: 'Web Note · 공유 쪽지 도착',
+      body: noteTitle,
+      url: `/notes?noteId=${createdNote.id}`,
+    },
+    { supabaseClient: supabase }
+  ).catch(() => {
+    // ignore push errors during share redirect
+  });
 
   const targetUrl = new URL(`/notes?noteId=${createdNote.id}`, request.url);
   return NextResponse.redirect(targetUrl, 303);

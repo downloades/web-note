@@ -335,6 +335,51 @@ create policy "attachment_deletion_logs_delete_own"
 grant select, insert, delete on public.attachment_deletion_logs to authenticated;
 
 -- =============================================================================
+-- 8. push_subscriptions 테이블 (기기별 Web Push 알림 구독 관리)
+-- =============================================================================
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_push_subscriptions_user_id
+  on public.push_subscriptions(user_id);
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists "push_subscriptions_select_own" on public.push_subscriptions;
+create policy "push_subscriptions_select_own"
+  on public.push_subscriptions for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_insert_own" on public.push_subscriptions;
+create policy "push_subscriptions_insert_own"
+  on public.push_subscriptions for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_update_own" on public.push_subscriptions;
+create policy "push_subscriptions_update_own"
+  on public.push_subscriptions for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_delete_own" on public.push_subscriptions;
+create policy "push_subscriptions_delete_own"
+  on public.push_subscriptions for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
+
+-- =============================================================================
 -- 7. 휴지통 30일 경과 쪽지 자동 영구 삭제 참고 SQL
 --    (실제 스토리지 파일 포함 정리는 /api/cron/cleanup-trash 에서 수행)
 -- =============================================================================

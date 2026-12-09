@@ -1718,6 +1718,35 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
             setActiveBox('drafts');
           } else {
             setSaveDone(true);
+            if (!curEditingId && noteId) {
+              // 새 쪽지 저장 시 본인의 다른 구독 기기(PC/모바일)에 Web Push 발송
+              void (async () => {
+                try {
+                  let excludeEndpoint: string | undefined;
+                  if (
+                    typeof window !== 'undefined' &&
+                    'serviceWorker' in navigator &&
+                    'PushManager' in window
+                  ) {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.getSubscription();
+                    excludeEndpoint = sub?.endpoint;
+                  }
+                  await fetch('/api/push/notify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      title: 'Web Note · 새 쪽지',
+                      body: title,
+                      url: `/notes?noteId=${noteId}`,
+                      excludeEndpoint,
+                    }),
+                  });
+                } catch {
+                  // ignore push notification errors
+                }
+              })();
+            }
           }
           await loadData();
         }
