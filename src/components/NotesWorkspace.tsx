@@ -303,6 +303,46 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadData]);
+  // PC ↔ 모바일 실시간 동기화 (Supabase Realtime)
+  useEffect(() => {
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerSync = () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        void loadData();
+      }, 350);
+    };
+
+    const channel = supabase
+      .channel(`web-note-realtime-${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notes' },
+        triggerSync
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'folders' },
+        triggerSync
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'attachments' },
+        triggerSync
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'note_reads' },
+        triggerSync
+      )
+      .subscribe();
+
+    return () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      void supabase.removeChannel(channel);
+    };
+  }, [supabase, userId, loadData]);
 
   const startNewCompose = useCallback(() => {
     const defaultFolder =
