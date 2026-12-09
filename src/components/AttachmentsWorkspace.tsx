@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
+import JSZip from 'jszip';
 import {
   Paperclip,
   Search,
@@ -77,6 +78,15 @@ export function AttachmentsWorkspace({
   const [previewName, setPreviewName] = useState('');
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [zipModalOpen, setZipModalOpen] = useState(false);
+  const [zipDatePreset, setZipDatePreset] = useState<
+    'all' | 'today' | '7d' | '30d' | 'custom'
+  >('all');
+  const [zipDateFrom, setZipDateFrom] = useState('');
+  const [zipDateTo, setZipDateTo] = useState('');
+  const [zipOnlySelected, setZipOnlySelected] = useState(false);
+  const [zipDownloading, setZipDownloading] = useState(false);
+  const [zipProgress, setZipProgress] = useState(0);
 
   const loadData = useCallback(async () => {
     setLoadError(null);
@@ -117,8 +127,8 @@ export function AttachmentsWorkspace({
   useEffect(() => {
     document.title =
       counts.attachments > 0
-        ? `첨부파일함(${counts.attachments}) : Web Note`
-        : '첨부파일함 : Web Note';
+        ? `첨부 파일함(${counts.attachments}) : Web Note`
+        : '첨부 파일함 : Web Note';
   }, [counts.attachments]);
 
   useEffect(() => {
@@ -208,7 +218,7 @@ export function AttachmentsWorkspace({
       danger: true,
     });
     if (!confirmed) return;
-    await deleteAttachmentRecord(supabase, att);
+    await deleteAttachmentRecord(supabase, att, { recordLog: true });
     setSelectedIds((prev) => {
       const next = new Set(prev);
       next.delete(att.id);
@@ -229,10 +239,159 @@ export function AttachmentsWorkspace({
 
     const targets = attachments.filter((a) => selectedIds.has(a.id));
     for (const att of targets) {
-      await deleteAttachmentRecord(supabase, att);
+      await deleteAttachmentRecord(supabase, att, { recordLog: true });
     }
     setSelectedIds(new Set());
     await loadData();
+  };
+
+  useEffect(() => {
+    if (!zipModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !zipDownloading) {
+        e.preventDefault();
+        setZipModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [zipModalOpen, zipDownloading]);
+
+  const zipTargets = useMemo(() => {
+    const base =
+      zipOnlySelected && selectedIds.size > 0
+        ? attachments.filter((a) => selectedIds.has(a.id))
+        : attachments;
+
+    if (zipDatePreset === 'all' && !zipDateFrom && !zipDateTo) {
+      return base;
+    }
+
+    const now = new Date();
+    let startMs: number | null = null;
+    let endMs: number | null = null;
+    if (zipDatePreset === 'today') {
+      startMs = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+      ).getTime();
+    } else if (zipDatePreset === '7d') {
+      startMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    } else if (zipDatePreset === '30d') {
+      startMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+    } else if (zipDatePreset === 'custom') {
+      if (zipDateFrom) {
+        startMs = new Date(`${zipDateFrom}T00:00:00`).getTime();
+      }
+      if (zipDateTo) {
+        endMs = new Date(`${zipDateTo}T23:59:59`).getTime();
+      }
+    }
+
+    return base.filter((a) => {
+      const t = new Date(a.created_at).getTime();
+      if (startMs !== null && t < startMs) return false;
+      if (endMs !== null && t > endMs) return false;
+      return true;
+    });
+  }, [
+    attachments,
+    selectedIds,
+    zipDateFrom,
+    zipDatePreset,
+    zipDateTo,
+    zipOnlySelected,
+  ]);
+
+  const zipTotalBytes = useMemo(
+    () =>
+      zipTargets.reduce((sum, att) => sum + Number(att.file_size || 0), 0),
+    [zipTargets]
+  );
+
+  const openZipModal = () => {
+    setZipOnlySelected(selectedIds.size > 0);
+    setZipProgress(0);
+    setZipDownloading(false);
+    setZipModalOpen(true);
+  };
+
+  const handleBulkZipDownload = async () => {
+    if (zipTargets.length === 0 || zipDownloading) return;
+
+    setZipDownloading(true);
+    setZipProgress(3);
+    try {
+      const zip = new JSZip();
+      const noteTitleMap = new Map<string, string>();
+      for (const n of notes) {
+        noteTitleMap.set(n.id, n.title || '제목 없음');
+      }
+      const usedPaths = new Map<string, number>();
+      const total = zipTargets.length;
+
+      for (let i = 0; i < total; i++) {
+        const att = zipTargets[i];
+        const url = await getSignedAttachmentUrl(supabase, att.file_path);
+        if (url) {
+          const res = await fetch(url);
+          if (res.ok) {
+            const blob = await res.blob();
+            const rawNoteTitle = noteTitleMap.get(att.note_id) || '제목 없음';
+            const safeFolder =
+              rawNoteTitle.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 60) ||
+              '제목 없음';
+            let safeName = att.file_name || 'attachment';
+            const key = `${safeFolder}/${safeName}`;
+            const count = usedPaths.get(key) ?? 0;
+            if (count > 0) {
+              const dotIdx = safeName.lastIndexOf('.');
+              safeName =
+                dotIdx > 0
+                  ? `${safeName.slice(0, dotIdx)} (${count})${safeName.slice(dotIdx)}`
+                  : `${safeName} (${count})`;
+            }
+            usedPaths.set(key, count + 1);
+            zip.file(`${safeFolder}/${safeName}`, blob);
+          }
+        }
+        setZipProgress(Math.min(75, Math.round(((i + 1) / total) * 72) + 3));
+      }
+
+      const content = await zip.generateAsync(
+        { type: 'blob' },
+        (metadata) => {
+          setZipProgress(
+            Math.min(100, 75 + Math.round(metadata.percent * 0.25))
+          );
+        }
+      );
+      setZipProgress(100);
+
+      const blobUrl = URL.createObjectURL(content);
+      const a = document.createElement('a');
+      const now = new Date();
+      const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      a.href = blobUrl;
+      a.download = `web-note-attachments-${ymd}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+
+      setTimeout(() => {
+        setZipModalOpen(false);
+        setZipDownloading(false);
+        setZipProgress(0);
+      }, 400);
+    } catch (err) {
+      setZipDownloading(false);
+      await showAlert({
+        title: 'ZIP 다운로드 실패',
+        message: formatErrorMessage(err),
+      });
+    }
   };
 
   const handlePreview = async (att: Attachment) => {
@@ -270,7 +429,7 @@ export function AttachmentsWorkspace({
       counts={counts}
       storageUsedBytes={storageUsedBytes}
       onOpenFolderManage={() => setFolderModalOpen(true)}
-      mobileHeaderTitle="첨부파일함"
+      mobileHeaderTitle="첨부 파일함"
     >
       <main className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-950 overflow-hidden">
         {/* 고정 상단 헤더 + 필터 */}
@@ -279,7 +438,7 @@ export function AttachmentsWorkspace({
             <div className="flex items-center gap-2.5 flex-wrap">
               <Paperclip className="w-5 h-5 text-slate-700 dark:text-slate-200" />
               <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-                첨부파일함
+                첨부 파일함
               </h1>
               <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
                 총 {attachments.length}개 · {formatBytes(storageUsedBytes)}
@@ -330,16 +489,28 @@ export function AttachmentsWorkspace({
               ))}
             </div>
 
-            {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleBulkDelete}
-                className="h-9 px-3.5 rounded-lg border border-rose-200 dark:border-rose-800 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1.5 cursor-pointer"
+                disabled={attachments.length === 0}
+                onClick={openZipModal}
+                className="h-9 px-3.5 rounded-lg border border-[#148F77] text-xs sm:text-sm font-medium text-[#148F77] hover:bg-teal-50 dark:hover:bg-teal-950/30 disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
               >
-                <Trash2 className="w-4 h-4" />
-                선택 삭제 ({selectedIds.size})
+                <FileArchive className="w-4 h-4" />
+                ZIP 다운로드
+                {selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
               </button>
-            )}
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBulkDelete}
+                  className="h-9 px-3.5 rounded-lg border border-rose-200 dark:border-rose-800 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  선택 삭제 ({selectedIds.size})
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -765,6 +936,196 @@ export function AttachmentsWorkspace({
           await loadData();
         }}
       />
+
+      {/* 첨부파일 ZIP 일괄 다운로드 모달 */}
+      {zipModalOpen && (
+        <div
+          onClick={() => {
+            if (!zipDownloading) setZipModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="zip-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#148F77] flex items-center justify-center">
+                  <FileArchive className="w-4.5 h-4.5" />
+                </div>
+                <h2
+                  id="zip-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                >
+                  첨부파일 ZIP 다운로드
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={zipDownloading}
+                onClick={() => setZipModalOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {selectedIds.size > 0 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={zipDownloading}
+                    onClick={() => setZipOnlySelected(true)}
+                    className={cn(
+                      'flex-1 h-8 rounded-lg border font-medium transition cursor-pointer',
+                      zipOnlySelected
+                        ? 'bg-[#148F77] border-[#148F77] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    선택한 파일만 ({selectedIds.size}개)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zipDownloading}
+                    onClick={() => setZipOnlySelected(false)}
+                    className={cn(
+                      'flex-1 h-8 rounded-lg border font-medium transition cursor-pointer',
+                      !zipOnlySelected
+                        ? 'bg-[#148F77] border-[#148F77] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    기간별 전체
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  기간 선택
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: '전체' },
+                      { id: 'today', label: '오늘' },
+                      { id: '7d', label: '최근 7일' },
+                      { id: '30d', label: '최근 30일' },
+                      { id: 'custom', label: '직접 선택' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={zipDownloading}
+                      onClick={() => setZipDatePreset(opt.id)}
+                      className={cn(
+                        'h-8 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer',
+                        zipDatePreset === opt.id
+                          ? 'bg-[#148F77] border-[#148F77] text-white'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {zipDatePreset === 'custom' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        시작일
+                      </label>
+                      <input
+                        type="date"
+                        value={zipDateFrom}
+                        onChange={(e) => setZipDateFrom(e.target.value)}
+                        className="w-full h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        종료일
+                      </label>
+                      <input
+                        type="date"
+                        value={zipDateTo}
+                        onChange={(e) => setZipDateTo(e.target.value)}
+                        className="w-full h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 건수 및 총 용량 */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                <span className="text-slate-600 dark:text-slate-300">
+                  대상 파일:{' '}
+                  <strong className="text-[#148F77] text-sm">
+                    {zipTargets.length}개
+                  </strong>
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  총 용량: {formatBytes(zipTotalBytes)}
+                </span>
+              </div>
+
+              {/* 진행률 바 */}
+              {zipDownloading && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      파일 압축 및 다운로드 중...
+                    </span>
+                    <span className="font-bold text-[#148F77] tabular-nums">
+                      {zipProgress}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-[#148F77] rounded-full transition-all duration-150"
+                      style={{ width: `${zipProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={zipDownloading}
+                onClick={() => setZipModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={zipDownloading || zipTargets.length === 0}
+                onClick={() => void handleBulkZipDownload()}
+                className="px-4 py-1.5 rounded-lg bg-[#148F77] hover:bg-[#0D9488] disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              >
+                {zipDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                다운로드
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

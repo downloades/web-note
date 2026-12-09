@@ -45,10 +45,24 @@ body {
   background: rgba(100, 116, 139, 0.7);
 }
 
+/* 에디터 표 셀 다중 드래그 선택 강조 (저장 시 제거됨) */
+.web-note-cell-selected {
+  background-color: rgba(96, 165, 250, 0.35) !important;
+}
+
 /* 인쇄 시 사이드바/목록 숨기고 본문만 컴팩트하게 출력 */
 @media print {
   @page {
     margin: 14mm;
+  }
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .no-print {
     display: none !important;
@@ -56,11 +70,20 @@ body {
   .print-only-area {
     width: 100% !important;
     max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    font-size: 12px !important;
-    line-height: 1.55 !important;
+    zoom: 0.8;
+    color: #0f172a !important;
+  }
+  .print-only-area table {
+    border-collapse: collapse;
+    max-width: 100%;
+  }
+  .print-only-area tr {
+    break-inside: avoid;
   }
 }

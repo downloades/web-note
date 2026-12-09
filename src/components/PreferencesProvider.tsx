@@ -79,6 +79,13 @@ export function PreferencesProvider({
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // ignore service worker registration errors
+      });
+    }
+
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
     };

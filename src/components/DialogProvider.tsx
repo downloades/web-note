@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -69,12 +69,24 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const closeWith = (result: boolean) => {
+  const closeWith = useCallback((result: boolean) => {
     setDialog(null);
     const fn = resolverRef.current;
     resolverRef.current = null;
     if (fn) fn(result);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!dialog) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeWith(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [dialog, closeWith]);
 
   return (
     <DialogContext.Provider value={{ showConfirm, showAlert }}>
@@ -82,11 +94,15 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 
       {dialog && (
         <div
-          className="fixed inset-0 z-[100] bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => closeWith(false)}
+          className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4"
+          >
             <div className="flex items-start gap-3">
               <div
                 className={cn(

@@ -251,3 +251,94 @@ create policy "note_reads_delete_own"
 
 grant select, insert, update, delete on public.note_reads to authenticated;
 ALTER FUNCTION public.handle_updated_at() SET search_path = '';
+
+-- =============================================================================
+-- 6. note_shares 테이블 (외부 공유 임시 링크 - 24시간 후 자동 만료)
+-- =============================================================================
+create table if not exists public.note_shares (
+  id uuid primary key default gen_random_uuid(),
+  note_id uuid not null references public.notes(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  token text not null unique,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_note_shares_token on public.note_shares(token);
+create index if not exists idx_note_shares_note_id on public.note_shares(note_id);
+create index if not exists idx_note_shares_user_id on public.note_shares(user_id);
+
+alter table public.note_shares enable row level security;
+
+drop policy if exists "note_shares_select_own" on public.note_shares;
+create policy "note_shares_select_own"
+  on public.note_shares for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "note_shares_insert_own" on public.note_shares;
+create policy "note_shares_insert_own"
+  on public.note_shares for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "note_shares_update_own" on public.note_shares;
+create policy "note_shares_update_own"
+  on public.note_shares for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "note_shares_delete_own" on public.note_shares;
+create policy "note_shares_delete_own"
+  on public.note_shares for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+grant select, insert, update, delete on public.note_shares to authenticated;
+
+-- =============================================================================
+-- 7. attachment_deletion_logs 테이블 (첨부 파일함에서 삭제된 파일 이력)
+-- =============================================================================
+create table if not exists public.attachment_deletion_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  note_id uuid not null references public.notes(id) on delete cascade,
+  file_name text not null,
+  file_size bigint not null default 0,
+  deleted_at timestamptz not null default now()
+);
+
+create index if not exists idx_attachment_deletion_logs_note_id
+  on public.attachment_deletion_logs(user_id, note_id, deleted_at desc);
+
+alter table public.attachment_deletion_logs enable row level security;
+
+drop policy if exists "attachment_deletion_logs_select_own" on public.attachment_deletion_logs;
+create policy "attachment_deletion_logs_select_own"
+  on public.attachment_deletion_logs for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "attachment_deletion_logs_insert_own" on public.attachment_deletion_logs;
+create policy "attachment_deletion_logs_insert_own"
+  on public.attachment_deletion_logs for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "attachment_deletion_logs_delete_own" on public.attachment_deletion_logs;
+create policy "attachment_deletion_logs_delete_own"
+  on public.attachment_deletion_logs for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+grant select, insert, delete on public.attachment_deletion_logs to authenticated;
+
+-- =============================================================================
+-- 7. 휴지통 30일 경과 쪽지 자동 영구 삭제 참고 SQL
+--    (실제 스토리지 파일 포함 정리는 /api/cron/cleanup-trash 에서 수행)
+-- =============================================================================
+-- delete from public.notes
+-- where is_deleted = true
+--   and deleted_at is not null
+--   and deleted_at < now() - interval '30 days';

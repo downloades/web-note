@@ -21,6 +21,7 @@ import {
   StickyNote,
   Trash2,
   Mail,
+  Share2,
 } from 'lucide-react';
 import type { Folder } from '@/types/database';
 import { cn, formatBytes, STORAGE_LIMIT_BYTES } from '@/lib/utils';
@@ -31,6 +32,7 @@ export interface SidebarCounts {
   unread: number;
   starred: number;
   drafts: number;
+  shared?: number;
   trash: number;
   attachments: number;
   folders: Record<string, number>;
@@ -158,8 +160,8 @@ export function AppShell({
             <span className="truncate">전체 쪽지함</span>
           </span>
           {counts.all > 0 && (
-            <span className="text-xs text-slate-300/90 tabular-nums">
-              ({counts.all})
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.all}
             </span>
           )}
         </button>
@@ -179,8 +181,8 @@ export function AppShell({
             <span className="truncate">안 읽은 쪽지</span>
           </span>
           {counts.unread > 0 && (
-            <span className="text-xs text-slate-300/90 tabular-nums">
-              ({counts.unread})
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.unread}
             </span>
           )}
         </button>
@@ -200,8 +202,8 @@ export function AppShell({
             <span className="truncate">중요 보관함</span>
           </span>
           {counts.starred > 0 && (
-            <span className="text-xs text-slate-300/90 tabular-nums">
-              ({counts.starred})
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.starred}
             </span>
           )}
         </button>
@@ -221,8 +223,29 @@ export function AppShell({
             <span className="truncate">임시 보관함</span>
           </span>
           {counts.drafts > 0 && (
-            <span className="text-xs text-slate-300/90 tabular-nums">
-              ({counts.drafts})
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.drafts}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleBoxNavigate('shared')}
+          className={cn(
+            'w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer',
+            isNotesPage && activeBox === 'shared'
+              ? 'bg-white/12 text-white font-semibold border-l-2 border-[#148F77]'
+              : 'text-slate-300 hover:bg-white/8 hover:text-white'
+          )}
+        >
+          <span className="flex items-center gap-2.5 truncate">
+            <Share2 className="w-4 h-4 shrink-0 text-[#148F77]" />
+            <span className="truncate">공유된 쪽지</span>
+          </span>
+          {(counts.shared ?? 0) > 0 && (
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.shared}
             </span>
           )}
         </button>
@@ -242,8 +265,8 @@ export function AppShell({
             <span className="truncate">휴지통</span>
           </span>
           {counts.trash > 0 && (
-            <span className="text-xs text-slate-300/90 tabular-nums">
-              ({counts.trash})
+            <span className="text-xs text-slate-300/90 tabular-nums shrink-0 pr-1.5">
+              {counts.trash}
             </span>
           )}
         </button>
@@ -260,11 +283,11 @@ export function AppShell({
         >
           <span className="flex items-center gap-2.5 truncate">
             <Paperclip className="w-4 h-4 shrink-0" />
-            <span className="truncate">첨부파일함</span>
+            <span className="truncate">첨부 파일함</span>
           </span>
           {counts.attachments > 0 && (
-            <span className="text-xs opacity-90 tabular-nums">
-              ({counts.attachments})
+            <span className="text-xs opacity-90 tabular-nums shrink-0 pr-1.5">
+              {counts.attachments}
             </span>
           )}
         </Link>
@@ -325,7 +348,7 @@ export function AppShell({
                       <span className="truncate">{folder.name}</span>
                     </span>
                     {count > 0 && (
-                      <span className="text-xs text-slate-400 tabular-nums shrink-0 ml-1">
+                      <span className="text-xs text-slate-400 tabular-nums shrink-0 ml-1 pr-1.5">
                         {count}
                       </span>
                     )}

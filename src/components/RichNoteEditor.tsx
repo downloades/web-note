@@ -20,6 +20,8 @@ import {
   ChevronDown,
   Omega,
   ExternalLink,
+  Table as TableIcon,
+  Check,
 } from 'lucide-react';
 import { cn, isHtmlContent, stripHtml } from '@/lib/utils';
 
@@ -221,10 +223,14 @@ export function RichNoteEditor({
   placeholder = '여기에 쪽지/메모 내용을 작성하세요...',
 }: RichNoteEditorProps) {
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const editorWrapperRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const pendingFontSizeRef = useRef<number | null>(null);
   const isEditingSizeInputRef = useRef(false);
+  const selectedImgRef = useRef<HTMLImageElement | null>(null);
+  const tableSelectStartRef = useRef<HTMLTableCellElement | null>(null);
+  const selectedCellsRef = useRef<HTMLTableCellElement[]>([]);
 
   const [mode, setMode] = useState<'editor' | 'text'>('editor');
   const [states, setStates] = useState<FormatStates>(DEFAULT_STATES);
@@ -233,8 +239,42 @@ export function RichNoteEditor({
   const [fontSizeInput, setFontSizeInput] = useState('14');
 
   const [openMenu, setOpenMenu] = useState<
-    'font' | 'size' | 'textColor' | 'bgColor' | 'symbol' | null
+    'font' | 'size' | 'textColor' | 'bgColor' | 'symbol' | 'table' | null
   >(null);
+
+  // 표 셀 선택 플로팅 메뉴 상태
+  const [tableContextMenu, setTableContextMenu] = useState<{
+    top: number;
+    left: number;
+    canMerge: boolean;
+    bgColor: string;
+  } | null>(null);
+
+  // 표 열/행 경계 드래그 리사이즈 가이드선 & 커서
+  const [tableHoverCursor, setTableHoverCursor] = useState<
+    '' | 'col-resize' | 'row-resize'
+  >('');
+  const [tableResizeGuide, setTableResizeGuide] = useState<{
+    orientation: 'vertical' | 'horizontal';
+    pos: number;
+  } | null>(null);
+  const isResizingTableRef = useRef(false);
+
+  // 표 삽입 상태
+  const [tableCols, setTableCols] = useState(5);
+  const [tableRows, setTableRows] = useState(4);
+  const [tableDetailedOpen, setTableDetailedOpen] = useState(false);
+  const [tableBorderWidth, setTableBorderWidth] = useState('1');
+  const [tableBorderColor, setTableBorderColor] = useState('#cbd5e1');
+  const [tableBgColor, setTableBgColor] = useState('#ffffff');
+
+  // 이미지 4모서리 리사이즈 가이드 상태
+  const [selectedImgBox, setSelectedImgBox] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const [recentSymbols, setRecentSymbols] = useState<string[]>([
     '★',
@@ -526,6 +566,473 @@ export function RichNoteEditor({
       onChange(editorRef.current.innerHTML);
     }
     setLinkModalOpen(false);
+  };
+
+  const updateSelectedImgBox = useCallback(() => {
+    const img = selectedImgRef.current;
+    const wrapper = editorWrapperRef.current;
+    const editor = editorRef.current;
+    if (!img || !wrapper || !editor || !editor.contains(img)) {
+      setSelectedImgBox(null);
+      return;
+    }
+    const imgRect = img.getBoundingClientRect();
+    const wrapRect = wrapper.getBoundingClientRect();
+    setSelectedImgBox({
+      top: imgRect.top - wrapRect.top,
+      left: imgRect.left - wrapRect.left,
+      width: imgRect.width,
+      height: imgRect.height,
+    });
+  }, []);
+
+  const startImageResize = (
+    e: React.MouseEvent,
+    corner: 'nw' | 'ne' | 'sw' | 'se'
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const img = selectedImgRef.current;
+    const editor = editorRef.current;
+    if (!img || !editor) return;
+
+    const startX = e.clientX;
+    const startWidth = img.getBoundingClientRect().width || img.width || 240;
+    const maxWidth = Math.max(120, editor.clientWidth - 40);
+
+    const handleMove = (ev: MouseEvent) => {
+      const dx =
+        corner === 'ne' || corner === 'se'
+          ? ev.clientX - startX
+          : startX - ev.clientX;
+      const nextWidth = Math.max(
+        40,
+        Math.min(maxWidth, Math.round(startWidth + dx))
+      );
+      img.style.width = `${nextWidth}px`;
+      img.style.height = 'auto';
+      img.removeAttribute('height');
+      updateSelectedImgBox();
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      updateSelectedImgBox();
+      if (editorRef.current) {
+        onChange(editorRef.current.innerHTML);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  };
+
+  const detectTableResizeHit = useCallback(
+    (
+      e: React.MouseEvent
+    ): {
+      type: 'col' | 'row';
+      cell: HTMLTableCellElement;
+      table: HTMLTableElement;
+    } | null => {
+      const cell = (e.target as HTMLElement).closest(
+        'td, th'
+      ) as HTMLTableCellElement | null;
+      if (!cell || !editorRef.current?.contains(cell)) return null;
+      const table = cell.closest('table');
+      if (!table) return null;
+      const rect = cell.getBoundingClientRect();
+      if (Math.abs(rect.right - e.clientX) <= 5) {
+        return { type: 'col', cell, table };
+      }
+      if (Math.abs(rect.bottom - e.clientY) <= 5) {
+        return { type: 'row', cell, table };
+      }
+      return null;
+    },
+    []
+  );
+
+  const startTableResize = (
+    e: React.MouseEvent,
+    hit: {
+      type: 'col' | 'row';
+      cell: HTMLTableCellElement;
+      table: HTMLTableElement;
+    }
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const wrapper = editorWrapperRef.current;
+    if (!wrapper) return;
+    const wrapRect = wrapper.getBoundingClientRect();
+
+    isResizingTableRef.current = true;
+    clearSelectedCells();
+    setTableContextMenu(null);
+
+    const { type, cell, table } = hit;
+
+    if (type === 'col') {
+      const colIndex = cell.cellIndex;
+      // 각 열의 현재 폭을 px로 고정해 다른 열이 임의로 줄어들지 않게 함
+      const firstRow = table.rows[0];
+      if (firstRow) {
+        const widths = Array.from(firstRow.cells).map(
+          (c) => c.getBoundingClientRect().width
+        );
+        Array.from(table.rows).forEach((r) => {
+          Array.from(r.cells).forEach((c, idx) => {
+            if (widths[idx]) {
+              c.style.width = `${Math.round(widths[idx])}px`;
+            }
+          });
+        });
+      }
+      table.style.tableLayout = 'fixed';
+      const startX = e.clientX;
+      const startColWidth = cell.getBoundingClientRect().width;
+      const startTableWidth = table.getBoundingClientRect().width;
+
+      setTableResizeGuide({
+        orientation: 'vertical',
+        pos: e.clientX - wrapRect.left,
+      });
+
+      const handleMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        const nextColWidth = Math.max(36, Math.round(startColWidth + dx));
+        const delta = nextColWidth - startColWidth;
+        Array.from(table.rows).forEach((r) => {
+          const targetCell = r.cells[colIndex];
+          if (targetCell) {
+            targetCell.style.width = `${nextColWidth}px`;
+          }
+        });
+        table.style.width = `${Math.max(80, Math.round(startTableWidth + delta))}px`;
+        setTableResizeGuide({
+          orientation: 'vertical',
+          pos: ev.clientX - wrapRect.left,
+        });
+      };
+
+      const handleUp = () => {
+        window.removeEventListener('mousemove', handleMove);
+        window.removeEventListener('mouseup', handleUp);
+        isResizingTableRef.current = false;
+        setTableResizeGuide(null);
+        setTableHoverCursor('');
+        onChange(getCleanEditorHtml());
+      };
+
+      window.addEventListener('mousemove', handleMove);
+      window.addEventListener('mouseup', handleUp);
+      return;
+    }
+
+    // 행 높이 조절
+    const row = cell.parentElement as HTMLTableRowElement | null;
+    if (!row) {
+      isResizingTableRef.current = false;
+      return;
+    }
+    const startY = e.clientY;
+    const startRowHeight = row.getBoundingClientRect().height;
+
+    setTableResizeGuide({
+      orientation: 'horizontal',
+      pos: e.clientY - wrapRect.top,
+    });
+
+    const handleMove = (ev: MouseEvent) => {
+      const dy = ev.clientY - startY;
+      const nextHeight = Math.max(24, Math.round(startRowHeight + dy));
+      row.style.height = `${nextHeight}px`;
+      Array.from(row.cells).forEach((c) => {
+        c.style.height = `${nextHeight}px`;
+      });
+      setTableResizeGuide({
+        orientation: 'horizontal',
+        pos: ev.clientY - wrapRect.top,
+      });
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      isResizingTableRef.current = false;
+      setTableResizeGuide(null);
+      setTableHoverCursor('');
+      onChange(getCleanEditorHtml());
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  };
+
+  const clearSelectedCells = useCallback(() => {
+    for (const cell of selectedCellsRef.current) {
+      cell.classList.remove('web-note-cell-selected');
+    }
+    selectedCellsRef.current = [];
+  }, []);
+
+  const getCleanEditorHtml = useCallback((): string => {
+    if (!editorRef.current) return '';
+    const clone = editorRef.current.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll('.web-note-cell-selected')
+      .forEach((el) => el.classList.remove('web-note-cell-selected'));
+    return clone.innerHTML;
+  }, []);
+
+  const selectTableCellRange = useCallback(
+    (startCell: HTMLTableCellElement, endCell: HTMLTableCellElement) => {
+      const table = startCell.closest('table');
+      if (!table || endCell.closest('table') !== table) return;
+
+      const startRow = startCell.parentElement as HTMLTableRowElement | null;
+      const endRow = endCell.parentElement as HTMLTableRowElement | null;
+      if (!startRow || !endRow) return;
+
+      const r1 = Math.min(startRow.rowIndex, endRow.rowIndex);
+      const r2 = Math.max(startRow.rowIndex, endRow.rowIndex);
+      const c1 = Math.min(startCell.cellIndex, endCell.cellIndex);
+      const c2 = Math.max(startCell.cellIndex, endCell.cellIndex);
+
+      clearSelectedCells();
+      const next: HTMLTableCellElement[] = [];
+      const rows = Array.from(table.rows);
+      for (let r = r1; r <= r2; r++) {
+        const row = rows[r];
+        if (!row) continue;
+        const cells = Array.from(row.cells);
+        for (let c = c1; c <= c2; c++) {
+          const cell = cells[c];
+          if (cell) {
+            cell.classList.add('web-note-cell-selected');
+            next.push(cell);
+          }
+        }
+      }
+      selectedCellsRef.current = next;
+    },
+    [clearSelectedCells]
+  );
+
+  const openTableMenuForCells = useCallback(
+    (cells: HTMLTableCellElement[], anchorX?: number, anchorY?: number) => {
+      const wrapper = editorWrapperRef.current;
+      if (!wrapper || cells.length === 0) return;
+      const wrapRect = wrapper.getBoundingClientRect();
+      const lastCell = cells[cells.length - 1];
+      const cellRect = lastCell.getBoundingClientRect();
+
+      const rawLeft =
+        anchorX !== undefined
+          ? anchorX - wrapRect.left
+          : cellRect.right - wrapRect.left + 4;
+      const rawTop =
+        anchorY !== undefined
+          ? anchorY - wrapRect.top + 6
+          : cellRect.bottom - wrapRect.top + 4;
+
+      const left = Math.max(8, Math.min(wrapRect.width - 224, rawLeft));
+      const top = Math.max(8, Math.min(wrapRect.height - 190, rawTop));
+      const bg = lastCell.style.backgroundColor || '#ffffff';
+
+      setTableContextMenu({
+        top,
+        left,
+        canMerge: cells.length >= 2,
+        bgColor: bg.startsWith('#') ? bg : '#ffffff',
+      });
+    },
+    []
+  );
+
+  const handleApplyCellBgColor = (color: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const domCells = Array.from(
+      editor.querySelectorAll<HTMLTableCellElement>('.web-note-cell-selected')
+    );
+    const targets =
+      domCells.length > 0 ? domCells : [...selectedCellsRef.current];
+    if (targets.length === 0) return;
+    targets.forEach((cell) => {
+      cell.style.setProperty('background-color', color);
+      cell.classList.remove('web-note-cell-selected');
+    });
+    setTableContextMenu((prev) => (prev ? { ...prev, bgColor: color } : null));
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleMergeSelectedCells = () => {
+    const cells = selectedCellsRef.current;
+    if (cells.length < 2) return;
+    const table = cells[0].closest('table');
+    if (!table) return;
+
+    let minR = Infinity;
+    let maxR = -1;
+    let minC = Infinity;
+    let maxC = -1;
+    for (const cell of cells) {
+      const row = cell.parentElement as HTMLTableRowElement | null;
+      if (!row) continue;
+      minR = Math.min(minR, row.rowIndex);
+      maxR = Math.max(maxR, row.rowIndex);
+      minC = Math.min(minC, cell.cellIndex);
+      maxC = Math.max(maxC, cell.cellIndex);
+    }
+
+    const firstCell = cells[0];
+    const contents = cells
+      .map((c) => c.innerHTML.replace(/<br\s*\/?>/gi, '').trim())
+      .filter(Boolean);
+    firstCell.innerHTML = contents.length > 0 ? contents.join('<br>') : '<br>';
+    firstCell.colSpan = Math.max(1, maxC - minC + 1);
+    firstCell.rowSpan = Math.max(1, maxR - minR + 1);
+
+    for (let i = 1; i < cells.length; i++) {
+      cells[i].remove();
+    }
+
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleSplitCell = (dir: 'row' | 'col') => {
+    const cell = selectedCellsRef.current[0];
+    if (!cell) return;
+    const row = cell.parentElement as HTMLTableRowElement | null;
+    const table = cell.closest('table');
+    if (!row || !table) return;
+
+    if (dir === 'col') {
+      if (cell.colSpan > 1) {
+        cell.colSpan -= 1;
+      }
+      const newCell = document.createElement('td');
+      newCell.style.cssText = cell.style.cssText;
+      newCell.innerHTML = '<br>';
+      row.insertBefore(newCell, cell.nextSibling);
+    } else {
+      if (cell.rowSpan > 1) {
+        cell.rowSpan -= 1;
+      }
+      const newRow = document.createElement('tr');
+      const colCount = row.cells.length;
+      for (let i = 0; i < colCount; i++) {
+        const td = document.createElement('td');
+        td.style.cssText = row.cells[i]?.style.cssText || cell.style.cssText;
+        td.innerHTML = '<br>';
+        newRow.appendChild(td);
+      }
+      row.parentElement?.insertBefore(newRow, row.nextSibling);
+    }
+
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleInsertTableRowCol = (dir: 'row' | 'col') => {
+    const cell = selectedCellsRef.current[0];
+    if (!cell) return;
+    const row = cell.parentElement as HTMLTableRowElement | null;
+    const table = cell.closest('table');
+    if (!row || !table) return;
+
+    if (dir === 'row') {
+      const newRow = document.createElement('tr');
+      for (let i = 0; i < row.cells.length; i++) {
+        const td = document.createElement('td');
+        td.style.cssText = row.cells[i].style.cssText;
+        td.innerHTML = '<br>';
+        newRow.appendChild(td);
+      }
+      row.parentElement?.insertBefore(newRow, row.nextSibling);
+    } else {
+      const targetIdx = cell.cellIndex + 1;
+      for (const r of Array.from(table.rows)) {
+        const refCell = r.cells[Math.min(targetIdx - 1, r.cells.length - 1)];
+        const td = document.createElement('td');
+        td.style.cssText = refCell?.style.cssText || cell.style.cssText;
+        td.innerHTML = '<br>';
+        r.insertBefore(td, r.cells[targetIdx] || null);
+      }
+    }
+
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleDeleteTableRowCol = (dir: 'row' | 'col') => {
+    const cell = selectedCellsRef.current[0];
+    if (!cell) return;
+    const row = cell.parentElement as HTMLTableRowElement | null;
+    const table = cell.closest('table');
+    if (!row || !table) return;
+
+    if (dir === 'row') {
+      if (table.rows.length <= 1) {
+        table.remove();
+      } else {
+        row.remove();
+      }
+    } else {
+      const idx = cell.cellIndex;
+      if (row.cells.length <= 1) {
+        table.remove();
+      } else {
+        for (const r of Array.from(table.rows)) {
+          r.cells[idx]?.remove();
+        }
+      }
+    }
+
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleInsertTable = (
+    cols: number,
+    rows: number,
+    borderWidth = tableBorderWidth,
+    borderColor = tableBorderColor,
+    bgColor = tableBgColor
+  ) => {
+    if (mode !== 'editor' || !editorRef.current) return;
+    const safeCols = Math.max(1, Math.min(20, Math.floor(cols) || 1));
+    const safeRows = Math.max(1, Math.min(50, Math.floor(rows) || 1));
+    const bw = Math.max(0, Math.min(6, Number(borderWidth) || 0));
+    const borderStyle =
+      bw === 0 ? 'none' : `${bw}px solid ${borderColor || '#cbd5e1'}`;
+    const bgStyle = bgColor ? `background-color: ${bgColor};` : '';
+
+    const cellsHtml = Array.from({ length: safeCols })
+      .map(
+        () =>
+          `<td style="border: ${borderStyle}; ${bgStyle} padding: 8px 10px; min-width: 48px; vertical-align: top;"><br></td>`
+      )
+      .join('');
+    const rowsHtml = Array.from({ length: safeRows })
+      .map(() => `<tr>${cellsHtml}</tr>`)
+      .join('');
+    const tableHtml = `<table style="border-collapse: collapse; width: 100%; margin: 8px 0; table-layout: fixed;"><tbody>${rowsHtml}</tbody></table><p><br></p>`;
+
+    editorRef.current.focus();
+    restoreSelection();
+    document.execCommand('insertHTML', false, tableHtml);
+    onChange(editorRef.current.innerHTML);
+    setOpenMenu(null);
+    refreshSelectionState();
   };
 
   const handleInsertSymbol = (sym: string) => {
@@ -1125,6 +1632,169 @@ export function RichNoteEditor({
           )}
         </div>
 
+        {/* 표 삽입 (그리드 + 세부 설정) */}
+        <div className="relative">
+          <button
+            type="button"
+            disabled={mode !== 'editor'}
+            onClick={() =>
+              setOpenMenu((m) => (m === 'table' ? null : 'table'))
+            }
+            title="표 삽입"
+            className={cn(
+              'h-8 px-2 rounded-md disabled:opacity-40 flex items-center gap-1 text-xs font-medium cursor-pointer transition-colors',
+              openMenu === 'table' ? activeBtnClass : inactiveBtnClass
+            )}
+          >
+            <TableIcon className="w-4 h-4" />
+            <span className="hidden sm:inline">표</span>
+          </button>
+          {openMenu === 'table' && (
+            <div className="fixed inset-x-3 top-28 sm:inset-x-auto sm:absolute sm:left-0 sm:top-9 z-30 sm:w-52 p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  표 삽입{' '}
+                  <span className="text-[#148F77] font-bold tabular-nums">
+                    {tableCols}×{tableRows}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTableDetailedOpen((v) => !v)}
+                  className={cn(
+                    'text-[11px] font-medium px-1.5 py-0.5 rounded transition cursor-pointer',
+                    tableDetailedOpen
+                      ? 'bg-teal-50 dark:bg-teal-950/50 text-[#148F77]'
+                      : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  )}
+                >
+                  세부 설정
+                </button>
+              </div>
+
+              {/* 10x10 컴팩트 그리드 */}
+              <div className="grid grid-cols-10 gap-0.5 select-none">
+                {Array.from({ length: 100 }).map((_, idx) => {
+                  const r = Math.floor(idx / 10) + 1;
+                  const c = (idx % 10) + 1;
+                  const active = r <= tableRows && c <= tableCols;
+                  return (
+                    <button
+                      key={`${r}-${c}`}
+                      type="button"
+                      onMouseEnter={() => {
+                        setTableRows(r);
+                        setTableCols(c);
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleInsertTable(c, r);
+                      }}
+                      aria-label={`${c}열 ${r}행 표 삽입`}
+                      className={cn(
+                        'w-4 h-4 rounded-[2px] border transition-colors cursor-pointer',
+                        active
+                          ? 'bg-[#148F77]/25 border-[#148F77]'
+                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-[#148F77]'
+                      )}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* 세부 설정 */}
+              {tableDetailedOpen && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      열 개수
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={tableCols}
+                      onChange={(e) =>
+                        setTableCols(
+                          Math.max(1, Math.min(20, Number(e.target.value) || 1))
+                        )
+                      }
+                      className="w-20 h-6 px-1.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 tabular-nums"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      행 개수
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={tableRows}
+                      onChange={(e) =>
+                        setTableRows(
+                          Math.max(1, Math.min(50, Number(e.target.value) || 1))
+                        )
+                      }
+                      className="w-20 h-6 px-1.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 tabular-nums"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      테두리 두께
+                    </span>
+                    <select
+                      value={tableBorderWidth}
+                      onChange={(e) => setTableBorderWidth(e.target.value)}
+                      className="w-20 h-6 px-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="1">1px</option>
+                      <option value="2">2px</option>
+                      <option value="3">3px</option>
+                      <option value="0">없음</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      테두리 색
+                    </span>
+                    <input
+                      type="color"
+                      value={tableBorderColor}
+                      onChange={(e) => setTableBorderColor(e.target.value)}
+                      className="w-20 h-6 p-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      셀 배경색
+                    </span>
+                    <input
+                      type="color"
+                      value={tableBgColor}
+                      onChange={(e) => setTableBgColor(e.target.value)}
+                      className="w-20 h-6 p-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleInsertTable(tableCols, tableRows);
+                      }}
+                      className="h-6 px-2.5 rounded-md bg-[#148F77] hover:bg-[#0D9488] text-white font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      적용
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <button
           type="button"
           disabled={mode !== 'editor'}
@@ -1142,24 +1812,449 @@ export function RichNoteEditor({
       {/* 본문 입력 영역 (기본 14px 통일) */}
       {mode === 'editor' ? (
         <div
-          ref={editorRef}
-          contentEditable
-          suppressContentEditableWarning
-          onInput={(e) => onChange(e.currentTarget.innerHTML)}
-          onKeyUp={handleEditorKeyUp}
-          onMouseUp={handleEditorMouseUp}
-          onPaste={handlePaste}
-          onClick={(e) => {
-            const anchor = (e.target as HTMLElement).closest('a');
-            if (anchor && anchor.getAttribute('href')) {
-              setActiveLinkHref(anchor.getAttribute('href'));
-            } else {
-              setActiveLinkHref(null);
+          ref={editorWrapperRef}
+          className="relative flex-1 min-h-0 flex flex-col"
+        >
+          <div
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            onInput={() => {
+              onChange(getCleanEditorHtml());
+              if (selectedImgRef.current) {
+                updateSelectedImgBox();
+              }
+            }}
+            onScroll={() => {
+              if (selectedImgRef.current) updateSelectedImgBox();
+              if (tableContextMenu) setTableContextMenu(null);
+            }}
+            onMouseDown={(e) => {
+              const resizeHit = detectTableResizeHit(e);
+              if (resizeHit) {
+                startTableResize(e, resizeHit);
+                return;
+              }
+              const cell = (e.target as HTMLElement).closest(
+                'td, th'
+              ) as HTMLTableCellElement | null;
+              if (cell && editorRef.current?.contains(cell)) {
+                tableSelectStartRef.current = cell;
+              } else {
+                tableSelectStartRef.current = null;
+                clearSelectedCells();
+                setTableContextMenu(null);
+              }
+            }}
+            onMouseMove={(e) => {
+              if (isResizingTableRef.current) return;
+              if (
+                e.buttons === 1 &&
+                tableSelectStartRef.current &&
+                editorRef.current
+              ) {
+                const endCell = (e.target as HTMLElement).closest(
+                  'td, th'
+                ) as HTMLTableCellElement | null;
+                if (
+                  endCell &&
+                  editorRef.current.contains(endCell) &&
+                  endCell !== tableSelectStartRef.current
+                ) {
+                  e.preventDefault();
+                  window.getSelection()?.removeAllRanges();
+                  selectTableCellRange(tableSelectStartRef.current, endCell);
+                }
+                return;
+              }
+              const resizeHit = detectTableResizeHit(e);
+              setTableHoverCursor(
+                resizeHit
+                  ? resizeHit.type === 'col'
+                    ? 'col-resize'
+                    : 'row-resize'
+                  : ''
+              );
+            }}
+            onContextMenu={(e) => {
+              const cell = (e.target as HTMLElement).closest(
+                'td, th'
+              ) as HTMLTableCellElement | null;
+              if (cell && editorRef.current?.contains(cell)) {
+                e.preventDefault();
+                if (!selectedCellsRef.current.includes(cell)) {
+                  clearSelectedCells();
+                  cell.classList.add('web-note-cell-selected');
+                  selectedCellsRef.current = [cell];
+                }
+                openTableMenuForCells(
+                  selectedCellsRef.current,
+                  e.clientX,
+                  e.clientY
+                );
+              }
+            }}
+            onKeyUp={handleEditorKeyUp}
+            onMouseUp={() => {
+              if (
+                tableSelectStartRef.current &&
+                selectedCellsRef.current.length >= 2
+              ) {
+                openTableMenuForCells(selectedCellsRef.current);
+              } else if (
+                tableSelectStartRef.current &&
+                selectedCellsRef.current.length <= 1
+              ) {
+                clearSelectedCells();
+                setTableContextMenu(null);
+              }
+              tableSelectStartRef.current = null;
+              handleEditorMouseUp();
+            }}
+            onPaste={handlePaste}
+            onClick={(e) => {
+              const targetEl = e.target as HTMLElement;
+              if (targetEl.tagName === 'IMG') {
+                selectedImgRef.current = targetEl as HTMLImageElement;
+                updateSelectedImgBox();
+              } else {
+                selectedImgRef.current = null;
+                setSelectedImgBox(null);
+              }
+              const anchor = targetEl.closest('a');
+              if (anchor && anchor.getAttribute('href')) {
+                setActiveLinkHref(anchor.getAttribute('href'));
+              } else {
+                setActiveLinkHref(null);
+              }
+            }}
+            data-placeholder={placeholder}
+            style={
+              tableHoverCursor ? { cursor: tableHoverCursor } : undefined
             }
-          }}
-          data-placeholder={placeholder}
-          className="flex-1 min-h-[340px] w-full p-5 text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none overflow-y-auto [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400"
-        />
+            className="flex-1 min-h-[340px] w-full p-5 text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none overflow-y-auto [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_img]:cursor-pointer [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-2 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400"
+          />
+
+          {/* 표 열/행 리사이즈 가이드선 */}
+          {tableResizeGuide && (
+            <div
+              style={
+                tableResizeGuide.orientation === 'vertical'
+                  ? {
+                      left: tableResizeGuide.pos,
+                      top: 0,
+                      bottom: 0,
+                      width: 1,
+                    }
+                  : {
+                      top: tableResizeGuide.pos,
+                      left: 0,
+                      right: 0,
+                      height: 1,
+                    }
+              }
+              className="absolute pointer-events-none bg-[#148F77] z-30"
+            />
+          )}
+
+          {/* 표 셀 드래그/우클릭 플로팅 편집 메뉴 (네이버 메일 스타일) */}
+          {tableContextMenu && (
+            <div
+              style={{
+                top: tableContextMenu.top,
+                left: tableContextMenu.left,
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute z-30 w-[212px] p-3 rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 shadow-lg space-y-1.5 text-[11px]"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 dark:text-slate-300 w-12 shrink-0">
+                  병합
+                </span>
+                <button
+                  type="button"
+                  disabled={!tableContextMenu.canMerge}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleMergeSelectedCells();
+                  }}
+                  className="flex-1 h-6 px-2 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <svg
+                    viewBox="0 0 14 14"
+                    className="w-3 h-3 text-slate-500 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  >
+                    <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                    <path d="M5 7h4M6.5 5.5L5 7l1.5 1.5M7.5 5.5L9 7 7.5 8.5" />
+                  </svg>
+                  <span>셀 병합</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 dark:text-slate-300 w-12 shrink-0">
+                  분할
+                </span>
+                <div className="flex-1 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSplitCell('row');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="1.5" y1="7" x2="12.5" y2="7" />
+                    </svg>
+                    <span>행</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSplitCell('col');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="7" y1="2" x2="7" y2="12" />
+                    </svg>
+                    <span>열</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 dark:text-slate-300 w-12 shrink-0">
+                  삽입
+                </span>
+                <div className="flex-1 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleInsertTableRowCol('row');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="1.5" y1="6" x2="12.5" y2="6" />
+                      <path d="M7 8v3M5.5 9.5h3" />
+                    </svg>
+                    <span>행</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleInsertTableRowCol('col');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="6" y1="2" x2="6" y2="12" />
+                      <path d="M9.5 5.5v3M8 7h3" />
+                    </svg>
+                    <span>열</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 dark:text-slate-300 w-12 shrink-0">
+                  삭제
+                </span>
+                <div className="flex-1 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleDeleteTableRowCol('row');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-300 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="1.5" y1="6" x2="12.5" y2="6" />
+                      <path d="M5.5 9.5h3" />
+                    </svg>
+                    <span>행</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleDeleteTableRowCol('col');
+                    }}
+                    className="h-6 px-1.5 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-300 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <svg
+                      viewBox="0 0 14 14"
+                      className="w-3 h-3 text-slate-500 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.1"
+                    >
+                      <rect x="1.5" y="2" width="11" height="10" rx="0.5" />
+                      <line x1="6" y1="2" x2="6" y2="12" />
+                      <path d="M8 7h3" />
+                    </svg>
+                    <span>열</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className="text-slate-600 dark:text-slate-300 w-12 shrink-0">
+                  셀배경색
+                </span>
+                <div className="flex-1 flex items-center gap-1">
+                  <label className="relative flex-1 h-6 rounded-[3px] border border-slate-300 dark:border-slate-600 overflow-hidden cursor-pointer flex items-center justify-center">
+                    <span
+                      className="w-full h-full block"
+                      style={{
+                        backgroundColor: tableContextMenu.bgColor || '#ffffff',
+                      }}
+                    />
+                    <input
+                      type="color"
+                      value={tableContextMenu.bgColor}
+                      onChange={(e) => handleApplyCellBgColor(e.target.value)}
+                      aria-label="선택한 셀 배경색 변경"
+                      className="sr-only"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleApplyCellBgColor('');
+                    }}
+                    title="배경색 없음"
+                    className="w-6 h-6 rounded-[3px] border border-slate-300 dark:border-slate-600 text-[11px] text-slate-400 hover:text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 이미지 4모서리 리사이즈 가이드 */}
+          {selectedImgBox && (
+            <div
+              style={{
+                top: selectedImgBox.top,
+                left: selectedImgBox.left,
+                width: selectedImgBox.width,
+                height: selectedImgBox.height,
+              }}
+              className="absolute pointer-events-none border-2 border-[#148F77] z-20"
+            >
+              <button
+                type="button"
+                aria-label="왼쪽 위 모서리 크기 조절"
+                onMouseDown={(e) => startImageResize(e, 'nw')}
+                className="pointer-events-auto absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-[#148F77] rounded-[2px] cursor-nwse-resize shadow-xs"
+              />
+              <button
+                type="button"
+                aria-label="오른쪽 위 모서리 크기 조절"
+                onMouseDown={(e) => startImageResize(e, 'ne')}
+                className="pointer-events-auto absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-[#148F77] rounded-[2px] cursor-nesw-resize shadow-xs"
+              />
+              <button
+                type="button"
+                aria-label="왼쪽 아래 모서리 크기 조절"
+                onMouseDown={(e) => startImageResize(e, 'sw')}
+                className="pointer-events-auto absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-[#148F77] rounded-[2px] cursor-nesw-resize shadow-xs"
+              />
+              <button
+                type="button"
+                aria-label="오른쪽 아래 모서리 크기 조절"
+                onMouseDown={(e) => startImageResize(e, 'se')}
+                className="pointer-events-auto absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-[#148F77] rounded-[2px] cursor-nwse-resize shadow-xs"
+              />
+              <span className="absolute -bottom-6 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900/85 text-white text-[10px] font-medium tabular-nums whitespace-nowrap">
+                {Math.round(selectedImgBox.width)} ×{' '}
+                {Math.round(selectedImgBox.height)}
+              </span>
+              <div className="pointer-events-auto absolute -top-7 right-0 flex items-center gap-1 rounded-md bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-white shadow-md">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const img = selectedImgRef.current;
+                    if (!img) return;
+                    img.style.removeProperty('width');
+                    img.style.setProperty('height', 'auto');
+                    updateSelectedImgBox();
+                    onChange(getCleanEditorHtml());
+                  }}
+                  className="px-1.5 py-0.5 rounded hover:bg-white/15 cursor-pointer whitespace-nowrap"
+                >
+                  원본 크기
+                </button>
+                <span className="text-white/30">|</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const img = selectedImgRef.current;
+                    if (!img) return;
+                    img.remove();
+                    selectedImgRef.current = null;
+                    setSelectedImgBox(null);
+                    onChange(getCleanEditorHtml());
+                  }}
+                  className="px-1.5 py-0.5 rounded text-rose-300 hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+                >
+                  삭제
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
         <textarea
           value={value}

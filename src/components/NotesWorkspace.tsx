@@ -33,11 +33,21 @@ import {
   RotateCcw,
   ChevronDown,
   CheckCircle2,
+  Share2,
+  Copy,
+  Check,
+  Keyboard,
+  Clock,
+  Link2,
+  RefreshCw,
+  FileSpreadsheet,
+  CopyPlus,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import type {
   Attachment,
   Folder,
+  NoteShare,
   NoteWithDetails,
 } from '@/types/database';
 import {
@@ -105,6 +115,127 @@ interface UploadProgressItem {
 
 const LIST_WIDTH_KEY = 'web-note-list-width-v1';
 
+function renderHighlightedText(text: string, query: string): React.ReactNode {
+  const trimmed = query.trim();
+  if (!trimmed) return text;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(${escaped})`, 'gi');
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+  const lowerQuery = trimmed.toLowerCase();
+  return parts.map((part, idx) =>
+    part.toLowerCase() === lowerQuery ? (
+      <mark
+        key={idx}
+        className="bg-amber-200/85 dark:bg-amber-500/35 text-slate-900 dark:text-amber-100 rounded-xs px-0.5"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
+type ShareDurationPreset = '1d' | '7d' | '14d' | '30d' | 'custom';
+const MAX_SHARE_DAYS = 30;
+const MAX_SHARE_MS = MAX_SHARE_DAYS * 24 * 60 * 60 * 1000;
+
+function formatRemainingTime(expiresAt: string, nowMs = Date.now()): string {
+  const diffMs = new Date(expiresAt).getTime() - nowMs;
+  if (diffMs <= 0) return '만료됨';
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}일 ${hours}시간 남음`;
+  if (hours > 0) return `${hours}시간 ${minutes}분 남음`;
+  if (minutes > 0) return `${minutes}분 남음`;
+  return '1분 미만 남음';
+}
+
+function formatShortExpiry(expiresAt: string): string {
+  const d = new Date(expiresAt);
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hour = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${month}/${day} ${hour}:${min}`;
+}
+
+function formatNumericDateTime(dateStr: string): string {
+  const d = new Date(dateStr);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hour = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hour}:${min}`;
+}
+
+function formatDeletedLogDateTime(dateStr: string): string {
+  const d = new Date(dateStr);
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  const hour = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const sec = String(d.getSeconds()).padStart(2, '0');
+  return `${year}년 ${month}월 ${day}일 ${hour}시 ${min}분 ${sec}초`;
+}
+
+function toDatetimeLocalValue(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hour = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day}T${hour}:${min}`;
+}
+
+function resolveExpiresAtFromPreset(
+  preset: ShareDurationPreset,
+  customValue: string
+): { iso?: string; error?: string } {
+  const nowMs = Date.now();
+  if (preset === '1d') {
+    return { iso: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString() };
+  }
+  if (preset === '7d') {
+    return { iso: new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString() };
+  }
+  if (preset === '14d') {
+    return { iso: new Date(nowMs + 14 * 24 * 60 * 60 * 1000).toISOString() };
+  }
+  if (preset === '30d') {
+    return { iso: new Date(nowMs + MAX_SHARE_MS).toISOString() };
+  }
+  if (!customValue) {
+    return { error: '만료 날짜와 시간을 선택해 주세요.' };
+  }
+  const parsedMs = new Date(customValue).getTime();
+  if (!Number.isFinite(parsedMs)) {
+    return { error: '올바른 날짜 형식이 아닙니다.' };
+  }
+  if (parsedMs <= nowMs) {
+    return { error: '만료 시각은 현재 시각 이후로만 설정할 수 있습니다.' };
+  }
+  if (parsedMs - nowMs > MAX_SHARE_MS) {
+    return {
+      error: '공유 링크 기한은 생성 시점 기준 최대 30일까지 설정할 수 있습니다.',
+    };
+  }
+  return { iso: new Date(parsedMs).toISOString() };
+}
+
+function generateRandomShareToken(): string {
+  const tokenBytes = new Uint8Array(18);
+  crypto.getRandomValues(tokenBytes);
+  return Array.from(tokenBytes, (b) => b.toString(16).padStart(2, '0')).join(
+    ''
+  );
+}
+
 export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -121,6 +252,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     unread: 0,
     starred: 0,
     drafts: 0,
+    shared: 0,
     trash: 0,
     attachments: 0,
     folders: {},
@@ -198,6 +330,36 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewName, setPreviewName] = useState<string>('');
 
+  // 단축키 안내 모달 & 공유 링크 모달
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [activeShare, setActiveShare] = useState<NoteShare | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [sharePreset, setSharePreset] = useState<ShareDurationPreset>('1d');
+  const [shareCustomDate, setShareCustomDate] = useState('');
+  const [shareNowTick, setShareNowTick] = useState(() => Date.now());
+
+  // 인쇄 미리보기 모달 상태
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [printIncludeHeader, setPrintIncludeHeader] = useState(true);
+  const [printIncludeMeta, setPrintIncludeMeta] = useState(true);
+  const [printIncludeAttachments, setPrintIncludeAttachments] = useState(true);
+  const [noteCopied, setNoteCopied] = useState(false);
+
+  // 엑셀(.xlsx) 내보내기 모달 상태
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [excelDatePreset, setExcelDatePreset] = useState<
+    'all' | 'today' | '7d' | '30d' | 'custom'
+  >('all');
+  const [excelDateFrom, setExcelDateFrom] = useState('');
+  const [excelDateTo, setExcelDateTo] = useState('');
+  const [excelOnlySelected, setExcelOnlySelected] = useState(false);
+  const [excelExporting, setExcelExporting] = useState(false);
+  const [excelProgress, setExcelProgress] = useState(0);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
   const lastSavedSignatureRef = useRef<string>('');
@@ -392,20 +554,32 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  const guardUnsavedCompose = (action: () => void) => {
-    if (isComposing) {
-      const sig = `${draftTitle}|${draftContent}|${draftFolderId}`;
-      const dirty =
-        (sig !== lastSavedSignatureRef.current &&
-          (draftTitle.trim().length > 0 || draftContent.trim().length > 0)) ||
-        queuedFiles.length > 0;
-      if (dirty) {
-        setPendingAction(() => action);
-        return;
+  const guardUnsavedCompose = useCallback(
+    (action: () => void, forceConfirm = false) => {
+      if (isComposing) {
+        const hasMeaningfulContent =
+          draftTitle.trim().length > 0 ||
+          stripHtml(draftContent).trim().length > 0 ||
+          /<(img|table|hr)\b/i.test(draftContent) ||
+          queuedFiles.length > 0;
+        if (!hasMeaningfulContent) {
+          action();
+          return;
+        }
+        if (forceConfirm) {
+          setPendingAction(() => action);
+          return;
+        }
+        const sig = `${draftTitle}|${draftContent}|${draftFolderId}`;
+        if (sig !== lastSavedSignatureRef.current || queuedFiles.length > 0) {
+          setPendingAction(() => action);
+          return;
+        }
       }
-    }
-    action();
-  };
+      action();
+    },
+    [draftContent, draftFolderId, draftTitle, isComposing, queuedFiles.length]
+  );
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -484,7 +658,14 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       } else {
         if (note.is_deleted && !advApplied.includeTrash) return false;
         if (!note.is_deleted) {
-          if (effectiveBox === 'drafts') {
+          if (effectiveBox === 'shared') {
+            if (
+              !note.active_share ||
+              new Date(note.active_share.expires_at).getTime() <= shareNowTick
+            ) {
+              return false;
+            }
+          } else if (effectiveBox === 'drafts') {
             if (!note.is_draft) return false;
           } else {
             if (note.is_draft) return false;
@@ -539,18 +720,24 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
 
       return true;
     });
-  }, [notes, activeBox, quickFilter, searchQuery, advApplied]);
+  }, [notes, activeBox, quickFilter, searchQuery, advApplied, shareNowTick]);
 
   const activeNote = useMemo(() => {
     if (!readerOpen || !activeNoteId) return null;
     return notes.find((n) => n.id === activeNoteId) || null;
   }, [notes, activeNoteId, readerOpen]);
 
+  const isReadStatusDisabled =
+    activeBox === 'drafts' ||
+    activeBox === 'shared' ||
+    activeBox === 'trash';
+
   const activeBoxLabel = useMemo(() => {
     if (activeBox === 'all') return '전체 쪽지함';
     if (activeBox === 'unread') return '안 읽은 쪽지';
     if (activeBox === 'starred') return '중요 보관함';
     if (activeBox === 'drafts') return '임시 보관함';
+    if (activeBox === 'shared') return '공유된 쪽지';
     if (activeBox === 'trash') return '휴지통';
     const found = folders.find((f) => f.id === activeBox);
     return found ? found.name : '전체 쪽지함';
@@ -568,6 +755,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       else if (activeBox === 'unread') badgeCount = counts.unread;
       else if (activeBox === 'starred') badgeCount = counts.starred;
       else if (activeBox === 'drafts') badgeCount = counts.drafts;
+      else if (activeBox === 'shared') badgeCount = counts.shared ?? 0;
       else if (activeBox === 'trash') badgeCount = counts.trash;
       else badgeCount = counts.folders[activeBox] || 0;
 
@@ -605,36 +793,458 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     setMobileView('detail');
   };
 
-  const handleSelectNote = async (note: NoteWithDetails) => {
-    guardUnsavedCompose(async () => {
-      setSaveDone(false);
-      setIsComposing(false);
-      setActiveNoteId(note.id);
-      setReaderOpen(true);
-      setMobileView('detail');
-
-      if (!note.is_read) {
-        setNotes((prev) =>
-          prev.map((n) => (n.id === note.id ? { ...n, is_read: true } : n))
-        );
-        await setDeviceNotesRead(
-          supabase,
-          userId,
-          [{ id: note.id, version: note.updated_at || note.created_at }],
-          true
-        );
-        await loadData();
-      }
-    });
+  const startDuplicateNote = (note: NoteWithDetails) => {
+    setSaveDone(false);
+    autoSavedNoteIdRef.current = null;
+    setEditingNoteId(null);
+    setDraftTitle(note.title ? `${note.title} (복사본)` : '');
+    setDraftContent(note.content || '');
+    setDraftFolderId(note.folder_id || '');
+    setDraftStarred(false);
+    setExistingAttachments([]);
+    setQueuedFiles([]);
+    setEditorError(null);
+    setAutoSavedAt(null);
+    lastSavedSignatureRef.current = '||';
+    setIsComposing(true);
+    setReaderOpen(true);
+    setMobileView('detail');
   };
 
-  const handleCloseReader = () => {
+  const excelTargets = useMemo(() => {
+    const base =
+      excelOnlySelected && selectedIds.size > 0
+        ? filteredNotes.filter((n) => selectedIds.has(n.id))
+        : filteredNotes;
+
+    if (excelDatePreset === 'all' && !excelDateFrom && !excelDateTo) {
+      return base;
+    }
+
+    const now = new Date();
+    let startMs: number | null = null;
+    let endMs: number | null = null;
+    if (excelDatePreset === 'today') {
+      startMs = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+      ).getTime();
+    } else if (excelDatePreset === '7d') {
+      startMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    } else if (excelDatePreset === '30d') {
+      startMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+    } else if (excelDatePreset === 'custom') {
+      if (excelDateFrom) {
+        startMs = new Date(`${excelDateFrom}T00:00:00`).getTime();
+      }
+      if (excelDateTo) {
+        endMs = new Date(`${excelDateTo}T23:59:59`).getTime();
+      }
+    }
+
+    return base.filter((n) => {
+      const t = new Date(n.updated_at || n.created_at).getTime();
+      if (startMs !== null && t < startMs) return false;
+      if (endMs !== null && t > endMs) return false;
+      return true;
+    });
+  }, [
+    excelDateFrom,
+    excelDatePreset,
+    excelDateTo,
+    excelOnlySelected,
+    filteredNotes,
+    selectedIds,
+  ]);
+
+  const excelEstimatedBytes = useMemo(() => {
+    let bytes = 8192; // xlsx base overhead
+    for (const n of excelTargets) {
+      bytes += new Blob([n.title || '', n.content || '']).size;
+    }
+    return bytes;
+  }, [excelTargets]);
+
+  const openExcelModal = () => {
+    setExcelOnlySelected(selectedIds.size > 0);
+    setExcelProgress(0);
+    setExcelExporting(false);
+    setExcelModalOpen(true);
+  };
+
+  const handleExportExcel = async () => {
+    if (excelTargets.length === 0 || excelExporting) return;
+    setExcelExporting(true);
+    setExcelProgress(5);
+
+    try {
+      const ExcelJS = (await import('exceljs')).default;
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'Web Note';
+      workbook.created = new Date();
+
+      const safeSheetName =
+        activeBoxLabel.replace(/[\\/?*[\]:]/g, '_').slice(0, 31) || '쪽지 목록';
+      const sheet = workbook.addWorksheet(safeSheetName);
+      sheet.columns = [
+        { header: '보관함', key: 'box', width: 16 },
+        { header: '폴더', key: 'folder', width: 16 },
+        { header: '제목', key: 'title', width: 32 },
+        { header: '내용', key: 'content', width: 52 },
+        { header: '중요', key: 'starred', width: 8 },
+        { header: '상태', key: 'status', width: 10 },
+        { header: '첨부파일명', key: 'attachments', width: 28 },
+        { header: '작성일', key: 'createdAt', width: 22 },
+        { header: '수정일', key: 'updatedAt', width: 22 },
+        { header: '본문 이미지', key: 'images', width: 28 },
+      ];
+
+      const headerRow = sheet.getRow(1);
+      headerRow.height = 24;
+      headerRow.eachCell((cell) => {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FF148F77' },
+        };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      });
+
+      const total = excelTargets.length;
+      for (let i = 0; i < total; i++) {
+        const n = excelTargets[i];
+        const bodyText = isHtmlContent(n.content)
+          ? stripHtml(n.content)
+          : n.content || '';
+        const fileNames = (n.attachments || [])
+          .map((a) => a.file_name)
+          .join(', ');
+        const statusLabel = n.is_deleted
+          ? '휴지통'
+          : n.is_draft
+            ? '임시저장'
+            : n.is_read
+              ? '읽음'
+              : '안읽음';
+
+        const row = sheet.addRow({
+          box: activeBoxLabel,
+          folder: n.folder?.name || '전체 쪽지함',
+          title: n.title || '제목 없음',
+          content: bodyText,
+          starred: n.is_starred ? '중요' : '',
+          status: statusLabel,
+          attachments: fileNames,
+          createdAt: formatFullDate(n.created_at),
+          updatedAt: formatFullDate(n.updated_at || n.created_at),
+          images: '',
+        });
+        row.alignment = { vertical: 'top', wrapText: true };
+
+        // 본문에 복붙된 모든 base64 이미지를 엑셀 셀(I열, J열, K열...)에 전부 삽입
+        const imgMatches = Array.from(
+          (n.content || '').matchAll(
+            /<img[^>]+src=["'](data:image\/(png|jpeg|jpg|gif);base64,([^"']+))["']/gi
+          )
+        );
+        if (imgMatches.length > 0) {
+          row.height = 100;
+          const rowIndex0 = row.number - 1;
+          for (let imgIdx = 0; imgIdx < imgMatches.length; imgIdx++) {
+            const match = imgMatches[imgIdx];
+            const extRaw = match[2].toLowerCase();
+            const ext =
+              extRaw === 'jpg' ? 'jpeg' : (extRaw as 'png' | 'jpeg' | 'gif');
+            const base64Data = match[1];
+            const colIndex0 = 9 + imgIdx;
+            const colNum = colIndex0 + 1;
+            const colObj = sheet.getColumn(colNum);
+            if (!colObj.width || colObj.width < 26) {
+              colObj.width = 26;
+            }
+            if (imgIdx > 0 && !headerRow.getCell(colNum).value) {
+              const extraHeader = headerRow.getCell(colNum);
+              extraHeader.value = `본문 이미지 ${imgIdx + 1}`;
+              extraHeader.fill = {
+                type: 'pattern',
+                pattern: 'solid',
+                fgColor: { argb: 'FF148F77' },
+              };
+              extraHeader.font = {
+                bold: true,
+                color: { argb: 'FFFFFFFF' },
+                size: 11,
+              };
+              extraHeader.alignment = {
+                vertical: 'middle',
+                horizontal: 'center',
+              };
+            }
+            try {
+              const dims = await new Promise<{ width: number; height: number }>(
+                (resolve) => {
+                  const imgEl = new window.Image();
+                  imgEl.onload = () => {
+                    const nw = imgEl.naturalWidth || 160;
+                    const nh = imgEl.naturalHeight || 110;
+                    const scale = Math.min(180 / nw, 110 / nh, 1);
+                    resolve({
+                      width: Math.max(24, Math.round(nw * scale)),
+                      height: Math.max(24, Math.round(nh * scale)),
+                    });
+                  };
+                  imgEl.onerror = () => resolve({ width: 160, height: 110 });
+                  imgEl.src = base64Data;
+                }
+              );
+              const imageId = workbook.addImage({
+                base64: base64Data,
+                extension: ext,
+              });
+              sheet.addImage(imageId, {
+                tl: { col: colIndex0, row: rowIndex0 },
+                ext: dims,
+              });
+            } catch {
+              // ignore unsupported image format
+            }
+          }
+        }
+
+        setExcelProgress(Math.min(85, Math.round(((i + 1) / total) * 80) + 5));
+        if (i % 5 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      setExcelProgress(100);
+
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date();
+      const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const safeBoxName = activeBoxLabel.replace(/[\\/:*?"<>|\s]+/g, '_');
+      a.href = url;
+      a.download = `web-note-${safeBoxName}-${ymd}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      setTimeout(() => {
+        setExcelModalOpen(false);
+        setExcelExporting(false);
+        setExcelProgress(0);
+      }, 400);
+    } catch (err) {
+      setExcelExporting(false);
+      await showAlert({
+        title: '엑셀 내보내기 실패',
+        message: formatErrorMessage(err),
+      });
+    }
+  };
+
+  const handleSelectNote = useCallback(
+    async (note: NoteWithDetails) => {
+      guardUnsavedCompose(async () => {
+        setPrintPreviewOpen(false);
+        setShareModalOpen(false);
+        setNoteCopied(false);
+        setSaveDone(false);
+        setIsComposing(false);
+        setActiveNoteId(note.id);
+        setReaderOpen(true);
+        setMobileView('detail');
+
+        if (!note.is_read) {
+          setNotes((prev) =>
+            prev.map((n) => (n.id === note.id ? { ...n, is_read: true } : n))
+          );
+          await setDeviceNotesRead(
+            supabase,
+            userId,
+            [{ id: note.id, version: note.updated_at || note.created_at }],
+            true
+          );
+          await loadData();
+        }
+      });
+    },
+    [guardUnsavedCompose, loadData, supabase, userId]
+  );
+
+  const handleCloseReader = useCallback(() => {
+    setPrintPreviewOpen(false);
+    setShareModalOpen(false);
     setSaveDone(false);
     setIsComposing(false);
     setReaderOpen(false);
     setActiveNoteId(null);
     setMobileView('list');
-  };
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setShareNowTick(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const openShareModal = useCallback(
+    async (note: NoteWithDetails) => {
+      setShareModalOpen(true);
+      setShareLoading(true);
+      setShareError(null);
+      setShareCopied(false);
+      setSharePreset('1d');
+      setShareCustomDate(
+        toDatetimeLocalValue(new Date(Date.now() + 24 * 60 * 60 * 1000))
+      );
+      setShareNowTick(Date.now());
+      setActiveShare(null);
+      try {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('note_shares')
+          .select('*')
+          .eq('note_id', note.id)
+          .gt('expires_at', nowIso)
+          .order('created_at', { ascending: false })
+          .limit(1);
+        if (error) throw error;
+        setActiveShare(data && data.length > 0 ? (data[0] as NoteShare) : null);
+      } catch (err) {
+        setShareError(formatErrorMessage(err));
+      } finally {
+        setShareLoading(false);
+      }
+    },
+    [supabase]
+  );
+
+  const handleCreateShareLink = useCallback(async () => {
+    if (!activeNote) return;
+    const resolved = resolveExpiresAtFromPreset(sharePreset, shareCustomDate);
+    if (resolved.error || !resolved.iso) {
+      setShareError(resolved.error || '만료 기한을 확인해 주세요.');
+      return;
+    }
+
+    setShareLoading(true);
+    setShareError(null);
+    setShareCopied(false);
+    try {
+      const token = generateRandomShareToken();
+      const { data, error } = await supabase
+        .from('note_shares')
+        .insert({
+          note_id: activeNote.id,
+          user_id: userId,
+          token,
+          expires_at: resolved.iso,
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+      setActiveShare(data as NoteShare);
+      setShareNowTick(Date.now());
+      await loadData();
+    } catch (err) {
+      setShareError(formatErrorMessage(err));
+    } finally {
+      setShareLoading(false);
+    }
+  }, [activeNote, loadData, shareCustomDate, sharePreset, supabase, userId]);
+
+  const handleUpdateShareExpiry = useCallback(async () => {
+    if (!activeShare) return;
+    const resolved = resolveExpiresAtFromPreset(sharePreset, shareCustomDate);
+    if (resolved.error || !resolved.iso) {
+      setShareError(resolved.error || '만료 기한을 확인해 주세요.');
+      return;
+    }
+
+    setShareLoading(true);
+    setShareError(null);
+    try {
+      const { data, error } = await supabase
+        .from('note_shares')
+        .update({ expires_at: resolved.iso })
+        .eq('id', activeShare.id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      setActiveShare(data as NoteShare);
+      setShareNowTick(Date.now());
+      await loadData();
+    } catch (err) {
+      setShareError(formatErrorMessage(err));
+    } finally {
+      setShareLoading(false);
+    }
+  }, [activeShare, loadData, shareCustomDate, sharePreset, supabase]);
+
+  const handleRegenerateShareToken = useCallback(async () => {
+    if (!activeShare) return;
+    setShareLoading(true);
+    setShareError(null);
+    setShareCopied(false);
+    try {
+      const nextToken = generateRandomShareToken();
+      const { data, error } = await supabase
+        .from('note_shares')
+        .update({ token: nextToken })
+        .eq('id', activeShare.id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      setActiveShare(data as NoteShare);
+      await loadData();
+    } catch (err) {
+      setShareError(formatErrorMessage(err));
+    } finally {
+      setShareLoading(false);
+    }
+  }, [activeShare, loadData, supabase]);
+
+  const handleDeleteShareLink = useCallback(async () => {
+    if (!activeShare) return;
+    setShareLoading(true);
+    setShareError(null);
+    try {
+      const { error } = await supabase
+        .from('note_shares')
+        .delete()
+        .eq('id', activeShare.id);
+      if (error) throw error;
+      setActiveShare(null);
+      setShareCopied(false);
+      await loadData();
+    } catch (err) {
+      setShareError(formatErrorMessage(err));
+    } finally {
+      setShareLoading(false);
+    }
+  }, [activeShare, loadData, supabase]);
+
+  const handleCopyShareLink = useCallback(async () => {
+    if (!activeShare) return;
+    const shareUrl = `${window.location.origin}/s/${activeShare.token}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2000);
+    } catch {
+      setShareError('클립보드 복사에 실패했습니다.');
+    }
+  }, [activeShare]);
 
   const handleToggleStar = async (
     note: NoteWithDetails,
@@ -645,10 +1255,20 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     setNotes((prev) =>
       prev.map((n) => (n.id === note.id ? { ...n, is_starred: nextStar } : n))
     );
-    await supabase
+    const { data: updated } = await supabase
       .from('notes')
       .update({ is_starred: nextStar })
-      .eq('id', note.id);
+      .eq('id', note.id)
+      .select('updated_at')
+      .single();
+    if (note.is_read && updated?.updated_at) {
+      await setDeviceNotesRead(
+        supabase,
+        userId,
+        [{ id: note.id, version: updated.updated_at }],
+        true
+      );
+    }
     await loadData();
   };
 
@@ -723,6 +1343,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         });
         return;
       }
+      await supabase
+        .from('attachment_deletion_logs')
+        .delete()
+        .in('note_id', ids);
     }
 
     setSelectedIds(new Set());
@@ -758,11 +1382,23 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
     const selectedNotes = notes.filter((n) => ids.includes(n.id));
+    const readIds = new Set(
+      selectedNotes.filter((n) => n.is_read).map((n) => n.id)
+    );
     const allStarred = selectedNotes.every((n) => n.is_starred);
-    await supabase
+    const { data: updatedRows } = await supabase
       .from('notes')
       .update({ is_starred: !allStarred })
-      .in('id', ids);
+      .in('id', ids)
+      .select('id, updated_at');
+    if (readIds.size > 0 && updatedRows && updatedRows.length > 0) {
+      const readItems = updatedRows
+        .filter((r) => readIds.has(r.id) && r.updated_at)
+        .map((r) => ({ id: r.id, version: r.updated_at }));
+      if (readItems.length > 0) {
+        await setDeviceNotesRead(supabase, userId, readItems, true);
+      }
+    }
     setSelectedIds(new Set());
     await loadData();
   };
@@ -770,7 +1406,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const handleBulkMoveFolder = async (targetFolderId: string | null) => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    await supabase
+    const readIds = new Set(
+      notes.filter((n) => ids.includes(n.id) && n.is_read).map((n) => n.id)
+    );
+    const { data: updatedRows } = await supabase
       .from('notes')
       .update({
         folder_id: targetFolderId,
@@ -778,7 +1417,16 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         is_deleted: false,
         deleted_at: null,
       })
-      .in('id', ids);
+      .in('id', ids)
+      .select('id, updated_at');
+    if (readIds.size > 0 && updatedRows && updatedRows.length > 0) {
+      const readItems = updatedRows
+        .filter((r) => readIds.has(r.id) && r.updated_at)
+        .map((r) => ({ id: r.id, version: r.updated_at }));
+      if (readItems.length > 0) {
+        await setDeviceNotesRead(supabase, userId, readItems, true);
+      }
+    }
     setShowMoveMenu(false);
     setSelectedIds(new Set());
     await loadData();
@@ -788,7 +1436,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     note: NoteWithDetails,
     targetFolderId: string | null
   ) => {
-    await supabase
+    const { data: updated } = await supabase
       .from('notes')
       .update({
         folder_id: targetFolderId,
@@ -796,7 +1444,17 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         is_deleted: false,
         deleted_at: null,
       })
-      .eq('id', note.id);
+      .eq('id', note.id)
+      .select('updated_at')
+      .single();
+    if (note.is_read && updated?.updated_at) {
+      await setDeviceNotesRead(
+        supabase,
+        userId,
+        [{ id: note.id, version: updated.updated_at }],
+        true
+      );
+    }
     setShowReaderMoveMenu(false);
     await loadData();
   };
@@ -826,6 +1484,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         });
         return;
       }
+      await supabase
+        .from('attachment_deletion_logs')
+        .delete()
+        .eq('note_id', note.id);
     }
     handleCloseReader();
     await loadData();
@@ -1088,6 +1750,158 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     ]
   );
 
+  // 전역 키보드 단축키
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      // Ctrl/Cmd + Enter: 작성/수정 중 즉시 저장
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && isComposing) {
+        e.preventDefault();
+        void saveNote(false, false);
+        return;
+      }
+
+      // Ctrl/Cmd + K: 검색창 포커스
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (excelModalOpen) {
+          e.preventDefault();
+          if (!excelExporting) setExcelModalOpen(false);
+          return;
+        }
+        if (printPreviewOpen) {
+          e.preventDefault();
+          setPrintPreviewOpen(false);
+          return;
+        }
+        if (shortcutsModalOpen) {
+          e.preventDefault();
+          setShortcutsModalOpen(false);
+          return;
+        }
+        if (shareModalOpen) {
+          e.preventDefault();
+          setShareModalOpen(false);
+          return;
+        }
+        if (previewUrl) {
+          e.preventDefault();
+          setPreviewUrl(null);
+          return;
+        }
+        if (pendingAction) {
+          e.preventDefault();
+          setPendingAction(null);
+          return;
+        }
+        if (advOpen) {
+          e.preventDefault();
+          setAdvOpen(false);
+          return;
+        }
+        if (!folderModalOpen && (isComposing || readerOpen)) {
+          e.preventDefault();
+          guardUnsavedCompose(handleCloseReader);
+          return;
+        }
+      }
+
+      if (
+        isEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        folderModalOpen ||
+        shortcutsModalOpen ||
+        shareModalOpen ||
+        excelModalOpen ||
+        printPreviewOpen ||
+        pendingAction ||
+        previewUrl
+      ) {
+        return;
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        guardUnsavedCompose(startNewCompose);
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsModalOpen(true);
+        return;
+      }
+
+      if (
+        !isComposing &&
+        filteredNotes.length > 0 &&
+        (e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          e.key.toLowerCase() === 'j' ||
+          e.key.toLowerCase() === 'k')
+      ) {
+        e.preventDefault();
+        const isNext = e.key === 'ArrowDown' || e.key.toLowerCase() === 'j';
+        const curIdx = activeNoteId
+          ? filteredNotes.findIndex((n) => n.id === activeNoteId)
+          : -1;
+        const nextIdx =
+          curIdx === -1
+            ? 0
+            : isNext
+              ? Math.min(filteredNotes.length - 1, curIdx + 1)
+              : Math.max(0, curIdx - 1);
+        const targetNote = filteredNotes[nextIdx];
+        if (targetNote && targetNote.id !== activeNoteId) {
+          void handleSelectNote(targetNote);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isComposing,
+    readerOpen,
+    shortcutsModalOpen,
+    shareModalOpen,
+    excelModalOpen,
+    excelExporting,
+    printPreviewOpen,
+    previewUrl,
+    pendingAction,
+    advOpen,
+    folderModalOpen,
+    activeNoteId,
+    filteredNotes,
+    saveNote,
+    startNewCompose,
+    guardUnsavedCompose,
+    handleCloseReader,
+    handleSelectNote,
+  ]);
+
   // 10초마다 안정적으로 동작하는 자동 임시저장 (타이핑해도 타이머가 초기화되지 않음)
   useEffect(() => {
     if (!isComposing || !preferences.autoSaveDraft) return;
@@ -1105,40 +1919,37 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isComposing, preferences.autoSaveDraft, userId]);
 
-  // 브라우저 탭 닫기/새로고침 시 경고 & 이탈 시 임시 자동저장 데이터 정리
+  // 브라우저 탭 닫기/새로고침 시: 자동저장 이후 추가 수정사항이 있을 때만 경고 (추가 수정 없으면 경고 없이 닫히고 임시보관함에 유지)
   useEffect(() => {
     if (!isComposing) return;
-    const hasDraftContent =
+    const hasMeaningfulContent =
       draftTitle.trim().length > 0 ||
-      draftContent.trim().length > 0 ||
-      queuedFiles.length > 0 ||
-      Boolean(autoSavedNoteIdRef.current);
-    if (!hasDraftContent) return;
+      stripHtml(draftContent).trim().length > 0 ||
+      /<(img|table|hr)\b/i.test(draftContent);
+    const sig = `${draftTitle}|${draftContent}|${draftFolderId}`;
+    const hasUnsavedChanges =
+      (sig !== lastSavedSignatureRef.current && hasMeaningfulContent) ||
+      queuedFiles.length > 0;
+
+    if (!hasUnsavedChanges) return;
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
 
-    const handlePageHide = () => {
-      try {
-        localStorage.removeItem('web-note-autosave-backup-v1');
-      } catch {
-        // ignore
-      }
-      const autoId = autoSavedNoteIdRef.current;
-      if (autoId) {
-        void supabase.from('notes').delete().eq('id', autoId);
-      }
-    };
-
     window.addEventListener('beforeunload', handleBeforeUnload);
-    window.addEventListener('pagehide', handlePageHide);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [isComposing, draftTitle, draftContent, queuedFiles.length, supabase]);
+  }, [
+    isComposing,
+    draftTitle,
+    draftContent,
+    draftFolderId,
+    queuedFiles.length,
+    autoSavedAt,
+  ]);
 
   const handleDownloadAttachment = async (
     att: Attachment,
@@ -1294,10 +2105,11 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 <div className="relative flex-1 flex items-center h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-within:ring-2 focus-within:ring-[#148F77]/30 focus-within:border-[#148F77]">
                   <Search className="w-4 h-4 text-slate-400 ml-3 shrink-0 pointer-events-none" />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="쪽지 검색..."
+                    placeholder="쪽지 검색... (Ctrl+K 또는 /)"
                     className="flex-1 min-w-0 h-full px-2.5 text-sm bg-transparent text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
                   />
                   <button
@@ -1733,8 +2545,8 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 <button
                   type="button"
                   onClick={() => handleBulkSetRead(true)}
-                  disabled={selectedIds.size === 0}
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
+                  disabled={isReadStatusDisabled || selectedIds.size === 0}
+                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
                 >
                   <MailOpen className="w-4 h-4" />
                   읽음
@@ -1743,8 +2555,8 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 <button
                   type="button"
                   onClick={() => handleBulkSetRead(false)}
-                  disabled={selectedIds.size === 0}
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
+                  disabled={isReadStatusDisabled || selectedIds.size === 0}
+                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
                 >
                   <Mail className="w-4 h-4" />
                   안읽음
@@ -1821,6 +2633,21 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                     </div>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  disabled={activeBox === 'trash' || filteredNotes.length === 0}
+                  onClick={openExcelModal}
+                  title={
+                    activeBox === 'trash'
+                      ? '휴지통에서는 엑셀 내보내기를 사용할 수 없습니다.'
+                      : '기간을 선택해 엑셀(.xlsx)로 내보내기'
+                  }
+                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-[#148F77]" />
+                  <span className="hidden sm:inline">엑셀</span>
+                </button>
               </div>
 
               <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800 gap-1">
@@ -1849,6 +2676,16 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
               </div>
             </div>
           </div>
+
+          {/* 휴지통 30일 자동 삭제 안내 배너 */}
+          {activeBox === 'trash' && (
+            <div className="px-4 py-2.5 bg-amber-50/90 dark:bg-amber-950/30 border-b border-amber-200/80 dark:border-amber-800/60 flex items-center gap-2 text-xs sm:text-sm text-amber-800 dark:text-amber-200 shrink-0">
+              <Trash2 className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                휴지통으로 이동한 쪽지는 30일 후 자동으로 완전 삭제됩니다.
+              </span>
+            </div>
+          )}
 
           {/* 네이버 메일 스타일 목록 리스트 */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -1930,11 +2767,12 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                       </button>
                       <button
                         type="button"
+                        disabled={isReadStatusDisabled}
                         onClick={(e) => handleToggleRead(note, e)}
                         title={
                           note.is_read ? '안읽음으로 표시' : '읽음으로 표시'
                         }
-                        className="p-0.5 cursor-pointer"
+                        className="p-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {note.is_read ? (
                           <MailOpen className="w-4 h-4 text-slate-400 dark:text-slate-500" />
@@ -1953,7 +2791,18 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                           </span>
                         )}
                         {note.folder && (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-medium shrink-0">
+                          <span
+                            className="px-1.5 py-0.5 rounded border text-[11px] font-semibold shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                            style={
+                              note.folder.color
+                                ? {
+                                    backgroundColor: `${note.folder.color}1a`,
+                                    color: note.folder.color,
+                                    borderColor: `${note.folder.color}40`,
+                                  }
+                                : undefined
+                            }
+                          >
                             {note.folder.name}
                           </span>
                         )}
@@ -1965,7 +2814,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                               : 'font-medium text-slate-700 dark:text-slate-200'
                           )}
                         >
-                          {note.title || '제목 없음'}
+                          {renderHighlightedText(
+                            note.title || '제목 없음',
+                            searchQuery
+                          )}
                         </span>
                         {attList.length > 0 && (
                           <Paperclip
@@ -1976,13 +2828,61 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                       </div>
 
                       <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500 truncate">
-                        {summary || '(내용 없음)'}
+                        {renderHighlightedText(
+                          summary || '(내용 없음)',
+                          searchQuery
+                        )}
                       </p>
                     </div>
 
-                    {/* 오른쪽: 작성/수정 일시 */}
-                    <div className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-                      {formatListDate(note.updated_at || note.created_at)}
+                    {/* 오른쪽: 작성/수정 일시 + 구분선 + 공유 만료 배지 */}
+                    <div className="flex flex-col items-end sm:flex-row sm:items-center gap-1 sm:gap-3 shrink-0">
+                      <div className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatListDate(
+                          note.first_read_at ||
+                            note.created_at ||
+                            note.updated_at
+                        )}
+                      </div>
+                      {note.active_share &&
+                        new Date(note.active_share.expires_at).getTime() >
+                          shareNowTick && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              className="hidden sm:block h-3.5 w-px bg-slate-200 dark:bg-slate-700"
+                            />
+                            {activeBox === 'shared' ? (
+                              <span
+                                className={cn(
+                                  'px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1',
+                                  new Date(
+                                    note.active_share.expires_at
+                                  ).getTime() -
+                                    shareNowTick <
+                                    60 * 60 * 1000
+                                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                                    : 'bg-teal-50 dark:bg-teal-950/50 text-[#148F77] border border-teal-200/80 dark:border-teal-800'
+                                )}
+                              >
+                                <Clock className="w-3 h-3" />
+                                {formatShortExpiry(
+                                  note.active_share.expires_at
+                                )}{' '}
+                                만료 ·{' '}
+                                {formatRemainingTime(
+                                  note.active_share.expires_at,
+                                  shareNowTick
+                                )}
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 text-[#148F77] text-[10px] font-semibold whitespace-nowrap inline-flex items-center gap-0.5">
+                                <Share2 className="w-2.5 h-2.5" />
+                                공유중
+                              </span>
+                            )}
+                          </>
+                        )}
                     </div>
                   </div>
                 );
@@ -2039,7 +2939,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 <div className="mt-0.5 flex items-center gap-2.5 pb-4 border-b border-slate-200 dark:border-slate-800 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => guardUnsavedCompose(handleCloseReader)}
+                    onClick={() => guardUnsavedCompose(handleCloseReader, true)}
                     className="h-10 px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
@@ -2379,11 +3279,12 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
+                      disabled={isReadStatusDisabled}
                       onClick={async () => {
                         await handleToggleRead(activeNote);
                         if (activeNote.is_read) handleCloseReader();
                       }}
-                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
                     >
                       <Mail className="w-4 h-4" />
                       안읽음으로 표시
@@ -2456,6 +3357,26 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                       </button>
                     )}
 
+                    {!activeNote.is_deleted && (
+                      <button
+                        type="button"
+                        onClick={() => void openShareModal(activeNote)}
+                        className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-[#148F77] hover:bg-teal-50 dark:hover:bg-teal-950/30 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Share2 className="w-4 h-4" />
+                        공유 링크
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => startDuplicateNote(activeNote)}
+                      title="이 쪽지를 양식처럼 복제해 새 쪽지 쓰기"
+                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CopyPlus className="w-4 h-4" />
+                      복제
+                    </button>
                     <button
                       type="button"
                       onClick={() => startEditNote(activeNote)}
@@ -2474,7 +3395,38 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={async () => {
+                        const plainBody = isHtmlContent(activeNote.content)
+                          ? stripHtml(activeNote.content)
+                          : activeNote.content;
+                        const textToCopy = activeNote.title
+                          ? `${activeNote.title}\n\n${plainBody}`
+                          : plainBody;
+                        try {
+                          await navigator.clipboard.writeText(textToCopy);
+                          setNoteCopied(true);
+                          setTimeout(() => setNoteCopied(false), 2000);
+                        } catch {
+                          // ignore clipboard errors
+                        }
+                      }}
+                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {noteCopied ? (
+                        <>
+                          <Check className="w-4 h-4 text-[#148F77]" />
+                          <span className="text-[#148F77]">복사됨</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          본문 복사
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintPreviewOpen(true)}
                       className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
@@ -2483,21 +3435,52 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                   </div>
                 </div>
 
+                {/* 인쇄 전용 상단 브랜드 & 폴더 헤더 */}
+                {printIncludeHeader && (
+                  <div className="hidden print:flex items-center justify-between pb-1.5 mb-2 border-b border-slate-200">
+                    <div className="flex items-center gap-1.5 text-[#148F77]">
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span className="text-[10px] font-bold tracking-wider">
+                        WEB NOTE
+                      </span>
+                    </div>
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-slate-100 text-slate-700 border-slate-200"
+                      style={
+                        activeNote.folder?.color
+                          ? {
+                              backgroundColor: `${activeNote.folder.color}1a`,
+                              color: activeNote.folder.color,
+                              borderColor: `${activeNote.folder.color}55`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {activeNote.folder?.name || '전체 쪽지함'}
+                    </span>
+                  </div>
+                )}
+
                 {/* 제목 & 메타 정보 */}
-                <div className="pt-5 pb-4 print:pt-1 print:pb-2 border-b border-slate-100 dark:border-slate-800/80">
+                <div className="pt-5 pb-4 print:pt-0 print:pb-3 border-b border-slate-100 dark:border-slate-800/80 print:border-b print:border-slate-200">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <h1 className="text-xl sm:text-2xl print:text-base font-bold text-slate-900 dark:text-slate-100 break-words">
+                    <h1 className="text-xl sm:text-2xl print:text-[13px] print:leading-snug font-bold text-slate-900 dark:text-slate-100 print:text-slate-900 break-words">
                       {activeNote.title || '제목 없음'}
                     </h1>
                     {activeNote.is_starred && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs print:text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
-                        <Star className="w-3.5 h-3.5 print:w-3 print:h-3 fill-amber-400 text-amber-400" />
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs print:text-[9px] font-semibold bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+                        <Star className="w-3.5 h-3.5 print:w-2.5 print:h-2.5 fill-amber-400 text-amber-400" />
                         중요
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-2.5 print:mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs print:text-[11px] text-slate-500 dark:text-slate-400">
+                  <div
+                    className={cn(
+                      'mt-2.5 print:mt-1.5 flex flex-wrap items-center gap-x-2.5 print:gap-x-1.5 gap-y-1 text-xs print:text-[10.5px] text-slate-500 dark:text-slate-400 print:text-slate-600',
+                      !printIncludeMeta && 'print:hidden'
+                    )}
+                  >
                     <span>
                       작성: {formatFullDate(activeNote.created_at)}
                     </span>
@@ -2516,9 +3499,9 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                   </div>
                 </div>
 
-                {/* 첨부파일 카드 */}
+                {/* 첨부파일 카드 (화면용 상단 배치, 인쇄 시에는 본문 맨 아래에 출력) */}
                 {activeNote.attachments && activeNote.attachments.length > 0 && (
-                  <div className="mt-5 print:mt-3 rounded-xl print:rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 overflow-hidden">
+                  <div className="print:hidden mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 overflow-hidden">
                     <div className="px-4 py-2.5 print:px-2.5 print:py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs print:text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                       <Paperclip className="w-3.5 h-3.5 text-slate-500" />
                       <span>
@@ -2585,17 +3568,46 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                   </div>
                 )}
 
+                {/* 첨부 파일함에서 삭제된 파일 이력 */}
+                {!activeNote.is_deleted &&
+                  activeNote.deleted_attachment_logs &&
+                  activeNote.deleted_attachment_logs.length > 0 && (
+                    <div className="no-print mt-3 rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/25 px-4 py-3 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                        <Trash2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>첨부 파일함에서 삭제된 파일 기록</span>
+                      </div>
+                      <ul className="space-y-1 text-xs text-amber-900/85 dark:text-amber-100/85">
+                        {activeNote.deleted_attachment_logs.map((log) => (
+                          <li key={log.id} className="leading-relaxed">
+                            <span className="font-semibold">
+                              {formatDeletedLogDateTime(log.deleted_at)}
+                            </span>
+                            에 첨부 파일함에서{' '}
+                            <span className="font-semibold break-all">
+                              &apos;{log.file_name}&apos;
+                            </span>
+                            {log.file_size > 0
+                              ? ` (${formatBytes(log.file_size)})`
+                              : ''}
+                            을(를) 삭제했습니다.
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
                 {/* 본문 */}
                 {activeNote.content ? (
                   isHtmlContent(activeNote.content) ? (
                     <div
-                      className="mt-6 print:mt-3 text-[14px] print:text-[12px] leading-relaxed text-slate-800 dark:text-slate-200 break-words [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-2"
+                      className="mt-6 print:mt-3 text-[14px] leading-relaxed text-slate-800 dark:text-slate-200 print:text-slate-900 break-words [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded-lg [&_img]:my-2 [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5"
                       dangerouslySetInnerHTML={{
                         __html: sanitizeHtml(activeNote.content),
                       }}
                     />
                   ) : (
-                    <div className="mt-6 print:mt-3 text-[14px] print:text-[12px] leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+                    <div className="mt-6 print:mt-3 text-[14px] leading-relaxed text-slate-800 dark:text-slate-200 print:text-slate-900 whitespace-pre-wrap break-words">
                       {activeNote.content}
                     </div>
                   )
@@ -2604,6 +3616,36 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                     (본문 내용이 없습니다.)
                   </div>
                 )}
+
+                {/* 인쇄 전용 하단 첨부파일 요약 (구분선 아래 줄글) */}
+                {printIncludeAttachments &&
+                  activeNote.attachments &&
+                  activeNote.attachments.length > 0 && (
+                    <div className="hidden print:block mt-5 pt-2.5 border-t border-slate-200 break-inside-avoid">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-600">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-700 shrink-0">
+                          <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+                          첨부파일 ({activeNote.attachments.length}):
+                        </span>
+                        {activeNote.attachments.map((att, idx) => (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1 max-w-full"
+                          >
+                            {idx > 0 && (
+                              <span className="text-slate-300 mr-1">|</span>
+                            )}
+                            <span className="truncate max-w-[210px] font-medium text-slate-700">
+                              {att.file_name}
+                            </span>
+                            <span className="text-slate-400 shrink-0">
+                              ({formatBytes(att.file_size)})
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
               </div>
             ) : (
               /* 빈 상태 */
@@ -2633,11 +3675,15 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       {/* 작성 중 이탈 확인 팝업 모달 */}
       {pendingAction && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setPendingAction(null)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-5 space-y-4">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-5 space-y-4"
+          >
             <div className="space-y-1.5">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 작성 중인 쪽지가 사라집니다
@@ -2798,7 +3844,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       {/* 이미지 미리보기 모달 */}
       {previewUrl && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setPreviewUrl(null)}
         >
           <div
@@ -2824,6 +3870,752 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 alt={previewName}
                 className="max-w-full max-h-[70vh] object-contain rounded"
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 키보드 단축키 안내 모달 */}
+      {shortcutsModalOpen && (
+        <div
+          onClick={() => setShortcutsModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#148F77] flex items-center justify-center">
+                  <Keyboard className="w-4.5 h-4.5" />
+                </div>
+                <h2
+                  id="shortcuts-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                >
+                  키보드 단축키
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShortcutsModalOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-2.5 text-sm">
+              {[
+                { keys: 'Ctrl / Cmd + K 또는 /', desc: '상단 검색창 포커스' },
+                { keys: '↑ / ↓ 또는 j / k', desc: '이전 / 다음 쪽지 이동' },
+                { keys: 'c', desc: '새 쪽지 쓰기 열기' },
+                { keys: 'Ctrl / Cmd + Enter', desc: '에디터 작성 중 즉시 저장' },
+                { keys: '?', desc: '단축키 목록 모달 열기' },
+                { keys: 'Esc', desc: '열린 모달 닫기 / 목록으로 복귀' },
+              ].map((item) => (
+                <div
+                  key={item.keys}
+                  className="flex items-center justify-between gap-3 py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800"
+                >
+                  <span className="text-slate-700 dark:text-slate-200">
+                    {item.desc}
+                  </span>
+                  <kbd className="px-2 py-1 rounded-md text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#148F77] shrink-0">
+                    {item.keys}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShortcutsModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg bg-[#148F77] hover:bg-[#0D9488] text-white text-sm font-semibold transition cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 외부 공유 임시 링크 발급 / 관리 모달 */}
+      {shareModalOpen && activeNote && (
+        <div
+          onClick={() => setShareModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#148F77] flex items-center justify-center">
+                  <Share2 className="w-4.5 h-4.5" />
+                </div>
+                <h2
+                  id="share-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                >
+                  {activeShare ? '공유 링크 관리' : '외부 공유 링크 발급'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+              <div className="p-3 rounded-xl bg-teal-50/60 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-800/60 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                <p>로그인 없이도 쪽지를 열람할 수 있는 읽기 전용 링크입니다.</p>
+                <p className="font-semibold text-[#148F77]">
+                  공유 링크 기한은 생성 시점 기준 최대 30일까지 설정할 수
+                  있습니다.
+                </p>
+              </div>
+
+              {shareError && (
+                <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg px-3 py-2">
+                  {shareError}
+                </div>
+              )}
+
+              {shareLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#148F77]" />
+                  <span>공유 링크 처리 중...</span>
+                </div>
+              ) : activeShare ? (
+                <div className="space-y-4">
+                  {/* 1. 현재 공유 상태 요약 */}
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-full',
+                          new Date(activeShare.expires_at).getTime() -
+                            shareNowTick <
+                            60 * 60 * 1000
+                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                            : 'bg-teal-100/80 dark:bg-teal-950/60 text-[#148F77]'
+                        )}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        {formatRemainingTime(
+                          activeShare.expires_at,
+                          shareNowTick
+                        )}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        만료: {formatNumericDateTime(activeShare.expires_at)}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      생성 일시: {formatNumericDateTime(activeShare.created_at)}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={
+                          typeof window !== 'undefined'
+                            ? `${window.location.origin}/s/${activeShare.token}`
+                            : `/s/${activeShare.token}`
+                        }
+                        onClick={(e) => (e.target as HTMLInputElement).select()}
+                        className="flex-1 min-w-0 h-9 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyShareLink()}
+                        className="h-9 px-3 rounded-lg bg-[#148F77] hover:bg-[#0D9488] text-white text-xs font-semibold flex items-center gap-1 shrink-0 transition cursor-pointer"
+                      >
+                        {shareCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            복사됨
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            복사
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 2. 기간 연장 / 재설정 */}
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      만료 기한 변경 (현재 기준 최대 30일)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: '1d', label: '1일(24시간)' },
+                          { id: '7d', label: '7일' },
+                          { id: '14d', label: '14일' },
+                          { id: '30d', label: '30일' },
+                          { id: 'custom', label: '직접 선택' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSharePreset(opt.id);
+                            setShareError(null);
+                          }}
+                          className={cn(
+                            'h-8 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer',
+                            sharePreset === opt.id
+                              ? 'bg-[#148F77] border-[#148F77] text-white'
+                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {sharePreset === 'custom' && (
+                      <input
+                        type="datetime-local"
+                        value={shareCustomDate}
+                        min={toDatetimeLocalValue(new Date(shareNowTick + 60000))}
+                        max={toDatetimeLocalValue(
+                          new Date(shareNowTick + MAX_SHARE_MS)
+                        )}
+                        onChange={(e) => {
+                          setShareCustomDate(e.target.value);
+                          setShareError(null);
+                        }}
+                        className="w-full h-9 px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#148F77]"
+                      />
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateShareExpiry()}
+                      className="w-full h-9 rounded-lg border border-[#148F77] text-[#148F77] hover:bg-teal-50 dark:hover:bg-teal-950/30 text-xs font-semibold transition cursor-pointer"
+                    >
+                      기한 변경 적용
+                    </button>
+                  </div>
+
+                  {/* 3. 링크 재발급 & 4. 당장 공유 중지 */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleRegenerateShareToken()}
+                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      새 링크로 재발급
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteShareLink()}
+                      className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      즉시 공유 중지
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      만료 기간 선택
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: '1d', label: '1일(24시간)' },
+                          { id: '7d', label: '7일' },
+                          { id: '14d', label: '14일' },
+                          { id: '30d', label: '30일' },
+                          { id: 'custom', label: '직접 선택' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSharePreset(opt.id);
+                            setShareError(null);
+                          }}
+                          className={cn(
+                            'h-8 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer',
+                            sharePreset === opt.id
+                              ? 'bg-[#148F77] border-[#148F77] text-white'
+                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {sharePreset === 'custom' && (
+                      <input
+                        type="datetime-local"
+                        value={shareCustomDate}
+                        min={toDatetimeLocalValue(new Date(shareNowTick + 60000))}
+                        max={toDatetimeLocalValue(
+                          new Date(shareNowTick + MAX_SHARE_MS)
+                        )}
+                        onChange={(e) => {
+                          setShareCustomDate(e.target.value);
+                          setShareError(null);
+                        }}
+                        className="w-full h-9 px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#148F77]"
+                      />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateShareLink()}
+                    className="w-full h-10 rounded-xl bg-[#148F77] hover:bg-[#0D9488] text-white text-sm font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Link2 className="w-4 h-4" />
+                    공유 링크 발급
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 엑셀(.xlsx) 내보내기 모달 */}
+      {excelModalOpen && (
+        <div
+          onClick={() => {
+            if (!excelExporting) setExcelModalOpen(false);
+          }}
+          className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="excel-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#148F77] flex items-center justify-center">
+                  <FileSpreadsheet className="w-4.5 h-4.5" />
+                </div>
+                <h2
+                  id="excel-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                >
+                  엑셀(.xlsx) 내보내기
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={excelExporting}
+                onClick={() => setExcelModalOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {selectedIds.size > 0 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setExcelOnlySelected(true)}
+                    className={cn(
+                      'flex-1 h-8 rounded-lg border font-medium transition cursor-pointer',
+                      excelOnlySelected
+                        ? 'bg-[#148F77] border-[#148F77] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    선택한 쪽지만 ({selectedIds.size}건)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExcelOnlySelected(false)}
+                    className={cn(
+                      'flex-1 h-8 rounded-lg border font-medium transition cursor-pointer',
+                      !excelOnlySelected
+                        ? 'bg-[#148F77] border-[#148F77] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    )}
+                  >
+                    기간별 전체
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  기간 선택
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: '전체' },
+                      { id: 'today', label: '오늘' },
+                      { id: '7d', label: '최근 7일' },
+                      { id: '30d', label: '최근 30일' },
+                      { id: 'custom', label: '직접 선택' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={excelExporting}
+                      onClick={() => setExcelDatePreset(opt.id)}
+                      className={cn(
+                        'h-8 px-2.5 rounded-lg text-xs font-medium border transition cursor-pointer',
+                        excelDatePreset === opt.id
+                          ? 'bg-[#148F77] border-[#148F77] text-white'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {excelDatePreset === 'custom' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        시작일
+                      </label>
+                      <input
+                        type="date"
+                        value={excelDateFrom}
+                        onChange={(e) => setExcelDateFrom(e.target.value)}
+                        className="w-full h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        종료일
+                      </label>
+                      <input
+                        type="date"
+                        value={excelDateTo}
+                        onChange={(e) => setExcelDateTo(e.target.value)}
+                        className="w-full h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 건수 및 예상 용량 */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                <span className="text-slate-600 dark:text-slate-300">
+                  추출 대상:{' '}
+                  <strong className="text-[#148F77] text-sm">
+                    {excelTargets.length}건
+                  </strong>
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  예상 용량: ~{formatBytes(excelEstimatedBytes)}
+                </span>
+              </div>
+
+              {/* 진행률 바 */}
+              {excelExporting && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      엑셀 파일 생성 중...
+                    </span>
+                    <span className="font-bold text-[#148F77] tabular-nums">
+                      {excelProgress}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-[#148F77] rounded-full transition-all duration-150"
+                      style={{ width: `${excelProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={excelExporting}
+                onClick={() => setExcelModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={excelExporting || excelTargets.length === 0}
+                onClick={() => void handleExportExcel()}
+                className="px-4 py-1.5 rounded-lg bg-[#148F77] hover:bg-[#0D9488] disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              >
+                {excelExporting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                다운로드
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 인쇄 미리보기 모달 */}
+      {printPreviewOpen && activeNote && (
+        <div
+          onClick={() => setPrintPreviewOpen(false)}
+          className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="print-preview-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* 모달 상단 헤더 */}
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-[#148F77] flex items-center justify-center shrink-0">
+                  <Printer className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="print-preview-title"
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100"
+                  >
+                    인쇄 미리보기
+                  </h2>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {activeNote.title || '제목 없음'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="hidden sm:inline text-[11px] text-slate-400">
+                  A4 &nbsp;|&nbsp; 세로 방향 &nbsp;|&nbsp; 여백: 기본
+                  &nbsp;|&nbsp; 배율: 100%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPrintPreviewOpen(false)}
+                  aria-label="닫기"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* 중앙 A4 미리보기 용지 */}
+            <div className="flex-1 overflow-y-auto bg-slate-100 dark:bg-slate-950 p-4 sm:p-6">
+              <div className="mx-auto max-w-[640px] bg-white text-slate-900 rounded-lg border border-slate-200 shadow-sm p-6 sm:p-8 space-y-3">
+                {printIncludeHeader && (
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                    <div className="flex items-center gap-1.5 text-[#148F77]">
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span className="text-[10px] font-bold tracking-wider">
+                        WEB NOTE
+                      </span>
+                    </div>
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-slate-100 text-slate-700 border-slate-200"
+                      style={
+                        activeNote.folder?.color
+                          ? {
+                              backgroundColor: `${activeNote.folder.color}1a`,
+                              color: activeNote.folder.color,
+                              borderColor: `${activeNote.folder.color}55`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {activeNote.folder?.name || '전체 쪽지함'}
+                    </span>
+                  </div>
+                )}
+
+                <div className="pb-3 border-b border-slate-200 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[13px] font-bold text-slate-900 break-words">
+                      {activeNote.title || '제목 없음'}
+                    </h3>
+                    {activeNote.is_starred && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-50 border border-amber-200 text-amber-700">
+                        <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                        중요
+                      </span>
+                    )}
+                  </div>
+
+                  {printIncludeMeta && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-slate-500">
+                      <span>작성: {formatFullDate(activeNote.created_at)}</span>
+                      <span className="text-slate-300">|</span>
+                      <span>수정: {formatFullDate(activeNote.updated_at)}</span>
+                      <span className="text-slate-300">|</span>
+                      <span>
+                        폴더: {activeNote.folder?.name || '전체 쪽지함'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  {activeNote.content ? (
+                    isHtmlContent(activeNote.content) ? (
+                      <div
+                        className="text-[14px] leading-relaxed text-slate-800 break-words [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded-md [&_img]:my-2 [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-2 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2 [&_td]:py-1"
+                        dangerouslySetInnerHTML={{
+                          __html: sanitizeHtml(activeNote.content),
+                        }}
+                      />
+                    ) : (
+                      <div className="text-[14px] leading-relaxed text-slate-800 whitespace-pre-wrap break-words">
+                        {activeNote.content}
+                      </div>
+                    )
+                  ) : (
+                    <p className="text-xs text-slate-400 italic">
+                      (본문 내용이 없습니다.)
+                    </p>
+                  )}
+                </div>
+
+                {printIncludeAttachments &&
+                  activeNote.attachments &&
+                  activeNote.attachments.length > 0 && (
+                    <div className="mt-4 pt-2.5 border-t border-slate-200">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-slate-600">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-700 shrink-0">
+                          <Paperclip className="w-3 h-3 text-slate-500" />
+                          첨부파일 ({activeNote.attachments.length}):
+                        </span>
+                        {activeNote.attachments.map((att, idx) => (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1 max-w-full"
+                          >
+                            {idx > 0 && (
+                              <span className="text-slate-300 mr-1">|</span>
+                            )}
+                            <span className="truncate max-w-[180px] font-medium text-slate-700">
+                              {att.file_name}
+                            </span>
+                            <span className="text-slate-400 shrink-0">
+                              ({formatBytes(att.file_size)})
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            {/* 하단 옵션 체크박스 & 인쇄/취소 버튼 */}
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={printIncludeHeader}
+                    onChange={(e) => setPrintIncludeHeader(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-[#148F77] cursor-pointer"
+                  />
+                  <span>머리글/바닥글 표시</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={printIncludeMeta}
+                    onChange={(e) => setPrintIncludeMeta(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-[#148F77] cursor-pointer"
+                  />
+                  <span>작성·수정일 포함</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={printIncludeAttachments}
+                    onChange={(e) =>
+                      setPrintIncludeAttachments(e.target.checked)
+                    }
+                    className="w-3.5 h-3.5 rounded accent-[#148F77] cursor-pointer"
+                  />
+                  <span>첨부파일 목록 포함</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintPreviewOpen(false);
+                    setTimeout(() => {
+                      window.print();
+                    }, 50);
+                  }}
+                  className="h-9 px-4 rounded-lg bg-[#148F77] hover:bg-[#0D9488] text-white text-xs sm:text-sm font-semibold transition cursor-pointer"
+                >
+                  인쇄하기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintPreviewOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  취소
+                </button>
+              </div>
             </div>
           </div>
         </div>

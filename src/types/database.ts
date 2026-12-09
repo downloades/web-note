@@ -33,9 +33,21 @@ export interface Note {
   updated_at: string;
 }
 
+export interface AttachmentDeletionLog {
+  id: string;
+  user_id: string;
+  note_id: string;
+  file_name: string;
+  file_size: number;
+  deleted_at: string;
+}
+
 export interface NoteWithDetails extends Note {
   folder?: Folder | null;
   attachments?: Attachment[];
+  active_share?: NoteShare | null;
+  deleted_attachment_logs?: AttachmentDeletionLog[];
+  first_read_at?: string | null;
 }
 
 export interface AttachmentWithNote extends Attachment {
@@ -52,8 +64,18 @@ export type NoteBoxFilter =
   | 'unread'
   | 'starred'
   | 'drafts'
+  | 'shared'
   | 'trash'
   | string; // folder id
+
+export interface NoteShare {
+  id: string;
+  note_id: string;
+  user_id: string;
+  token: string;
+  expires_at: string;
+  created_at: string;
+}
 
 export interface UserPreferences {
   theme: 'light' | 'dark';

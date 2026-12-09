@@ -3,13 +3,18 @@ export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MAX_ATTACHMENTS_PER_NOTE = 10;
 
 export const FOLDER_COLORS = [
-  { name: '틸 그린', value: '#0D9488' },
-  { name: '블루', value: '#2563EB' },
-  { name: '그린', value: '#16A34A' },
-  { name: '옐로우', value: '#D97706' },
-  { name: '퍼플', value: '#7C3AED' },
-  { name: '로즈', value: '#E11D48' },
-  { name: '슬레이트', value: '#475569' },
+  { name: '틸 그린', value: '#148F77' },
+  { name: '에메랄드', value: '#10B981' },
+  { name: '스카이 블루', value: '#0EA5E9' },
+  { name: '코발트 블루', value: '#2563EB' },
+  { name: '인디고', value: '#4F46E5' },
+  { name: '퍼플', value: '#8B5CF6' },
+  { name: '핑크', value: '#EC4899' },
+  { name: '로즈 레드', value: '#EF4444' },
+  { name: '오렌지', value: '#F97316' },
+  { name: '앰버 옐로우', value: '#EAB308' },
+  { name: '브라운', value: '#92400E' },
+  { name: '슬레이트 그레이', value: '#64748B' },
 ] as const;
 
 export function cn(...classes: (string | false | null | undefined)[]): string {
@@ -26,40 +31,13 @@ export function formatBytes(bytes: number): string {
 
 export function formatListDate(dateStr: string): string {
   const date = new Date(dateStr);
-  const now = new Date();
-
-  const isSameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-
-  if (isSameDay) {
-    return date.toLocaleTimeString('ko-KR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  }
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const isYesterday =
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate();
-
-  if (isYesterday) {
-    return '어제';
-  }
-
+  const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
-  const time = date.toLocaleTimeString('ko-KR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return `${date.getFullYear()}.${month}.${day} ${time}`;
+  const hour = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  const sec = String(date.getSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day} | ${hour}:${min}:${sec}`;
 }
 
 export function formatFullDate(dateStr: string): string {

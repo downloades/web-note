@@ -1,7 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   Attachment,
+  AttachmentDeletionLog,
   Folder,
+  NoteShare,
   NoteWithDetails,
 } from '@/types/database';
 import type { SidebarCounts } from '@/components/AppShell';
@@ -21,6 +23,7 @@ export interface WorkspaceSnapshot {
 
 const DEVICE_ID_STORAGE_KEY = 'web-note-device-id-v1';
 const DEVICE_READS_STORAGE_KEY = 'web-note-device-reads-v1';
+const DEVICE_READ_AT_STORAGE_KEY = 'web-note-device-read-at-v1';
 
 export function getOrCreateDeviceId(): string {
   if (typeof window === 'undefined') return '';
@@ -59,6 +62,29 @@ function saveLocalDeviceReads(map: Record<string, string>): void {
   }
 }
 
+function loadLocalDeviceReadAt(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DEVICE_READ_AT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalDeviceReadAt(map: Record<string, string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DEVICE_READ_AT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function isMissingNoteReadsTable(errObj: {
   code?: string;
   message?: string;
@@ -80,28 +106,34 @@ export async function setDeviceNotesRead(
   if (items.length === 0) return;
   const deviceId = getOrCreateDeviceId();
   const localMap = loadLocalDeviceReads();
+  const localReadAtMap = loadLocalDeviceReadAt();
+  const nowIso = new Date().toISOString();
 
   if (isRead) {
     for (const item of items) {
       localMap[item.id] = item.version;
+      if (!localReadAtMap[item.id]) {
+        localReadAtMap[item.id] = nowIso;
+      }
     }
   } else {
     for (const item of items) {
       delete localMap[item.id];
+      delete localReadAtMap[item.id];
     }
   }
   saveLocalDeviceReads(localMap);
+  saveLocalDeviceReadAt(localReadAtMap);
 
   if (!deviceId) return;
 
   if (isRead) {
-    const nowIso = new Date().toISOString();
     const rows = items.map((item) => ({
       user_id: userId,
       note_id: item.id,
       device_id: deviceId,
       note_version: item.version,
-      read_at: nowIso,
+      read_at: localReadAtMap[item.id] || nowIso,
     }));
     const { error } = await supabase
       .from('note_reads')
@@ -174,18 +206,45 @@ export async function fetchWorkspaceSnapshot(
   let readsQuery = deviceId
     ? supabase
         .from('note_reads')
-        .select('note_id, note_version')
+        .select('note_id, note_version, read_at')
         .eq('device_id', deviceId)
     : null;
   if (readsQuery && userId) {
     readsQuery = readsQuery.eq('user_id', userId);
   }
 
-  const [foldersRes, notesRes, attachmentsRes, readsRes] = await Promise.all([
+  const nowIso = new Date().toISOString();
+  let sharesQuery = supabase
+    .from('note_shares')
+    .select('*')
+    .gt('expires_at', nowIso)
+    .order('created_at', { ascending: false });
+  if (userId) {
+    sharesQuery = sharesQuery.eq('user_id', userId);
+  }
+
+  let deletionLogsQuery = supabase
+    .from('attachment_deletion_logs')
+    .select('*')
+    .order('deleted_at', { ascending: false });
+  if (userId) {
+    deletionLogsQuery = deletionLogsQuery.eq('user_id', userId);
+  }
+
+  const [
+    foldersRes,
+    notesRes,
+    attachmentsRes,
+    readsRes,
+    sharesRes,
+    deletionLogsRes,
+  ] = await Promise.all([
     foldersQuery,
     notesQuery,
     attachmentsQuery,
     readsQuery ?? Promise.resolve({ data: null, error: null }),
+    sharesQuery,
+    deletionLogsQuery,
   ]);
 
   if (foldersRes.error) {
@@ -201,10 +260,14 @@ export async function fetchWorkspaceSnapshot(
   const readVersionMap: Record<string, string> = {
     ...loadLocalDeviceReads(),
   };
+  const readAtMap: Record<string, string> = {
+    ...loadLocalDeviceReadAt(),
+  };
   if (readsRes && !readsRes.error && Array.isArray(readsRes.data)) {
     for (const row of readsRes.data as Array<{
       note_id: string;
       note_version: string;
+      read_at?: string;
     }>) {
       const prev = readVersionMap[row.note_id];
       if (
@@ -213,7 +276,11 @@ export async function fetchWorkspaceSnapshot(
       ) {
         readVersionMap[row.note_id] = row.note_version;
       }
+      if (row.read_at && !readAtMap[row.note_id]) {
+        readAtMap[row.note_id] = row.read_at;
+      }
     }
+    saveLocalDeviceReadAt(readAtMap);
   } else if (readsRes?.error && !isMissingNoteReadsTable(readsRes.error)) {
     throw new Error(`[note_reads] ${formatErrorMessage(readsRes.error)}`);
   }
@@ -237,16 +304,42 @@ export async function fetchWorkspaceSnapshot(
     attByNote.set(att.note_id, list);
   }
 
+  const activeShareByNote = new Map<string, NoteShare>();
+  if (sharesRes && !sharesRes.error && Array.isArray(sharesRes.data)) {
+    for (const share of sharesRes.data as NoteShare[]) {
+      if (!activeShareByNote.has(share.note_id)) {
+        activeShareByNote.set(share.note_id, share);
+      }
+    }
+  }
+
+  const deletionLogsByNote = new Map<string, AttachmentDeletionLog[]>();
+  if (
+    deletionLogsRes &&
+    !deletionLogsRes.error &&
+    Array.isArray(deletionLogsRes.data)
+  ) {
+    for (const log of deletionLogsRes.data as AttachmentDeletionLog[]) {
+      const list = deletionLogsByNote.get(log.note_id) || [];
+      list.push(log);
+      deletionLogsByNote.set(log.note_id, list);
+    }
+  }
+
   const folderUnreadCounts: Record<string, number> = {};
   const folderTotalCounts: Record<string, number> = {};
   let unreadCount = 0;
   let starredCount = 0;
   let draftsCount = 0;
+  let sharedCount = 0;
   let trashCount = 0;
 
   const notes: NoteWithDetails[] = rawNotes.map((n) => {
     const folder = n.folder_id ? folderMap.get(n.folder_id) || null : null;
     const noteAtts = attByNote.get(n.id) || [];
+    const activeShare = !n.is_deleted
+      ? activeShareByNote.get(n.id) || null
+      : null;
 
     const noteVersionMs = new Date(n.updated_at || n.created_at).getTime();
     const readVersionStr = readVersionMap[n.id];
@@ -256,20 +349,23 @@ export async function fetchWorkspaceSnapshot(
 
     if (n.is_deleted) {
       trashCount += 1;
-    } else if (n.is_draft) {
-      draftsCount += 1;
     } else {
-      if (!isReadOnDevice) {
-        unreadCount += 1;
-        if (n.folder_id) {
-          folderUnreadCounts[n.folder_id] =
-            (folderUnreadCounts[n.folder_id] || 0) + 1;
+      if (activeShare) sharedCount += 1;
+      if (n.is_draft) {
+        draftsCount += 1;
+      } else {
+        if (!isReadOnDevice) {
+          unreadCount += 1;
+          if (n.folder_id) {
+            folderUnreadCounts[n.folder_id] =
+              (folderUnreadCounts[n.folder_id] || 0) + 1;
+          }
         }
-      }
-      if (n.is_starred) starredCount += 1;
-      if (n.folder_id) {
-        folderTotalCounts[n.folder_id] =
-          (folderTotalCounts[n.folder_id] || 0) + 1;
+        if (n.is_starred) starredCount += 1;
+        if (n.folder_id) {
+          folderTotalCounts[n.folder_id] =
+            (folderTotalCounts[n.folder_id] || 0) + 1;
+        }
       }
     }
 
@@ -278,20 +374,44 @@ export async function fetchWorkspaceSnapshot(
       is_read: isReadOnDevice,
       folder,
       attachments: noteAtts,
+      active_share: activeShare,
+      deleted_attachment_logs: n.is_deleted
+        ? []
+        : deletionLogsByNote.get(n.id) || [],
+      first_read_at: isReadOnDevice ? readAtMap[n.id] || null : null,
     };
   });
+
+  // 중요(별표) 쪽지를 상단에 고정하고, 각 그룹 내에서는 최신순(오래된 쪽지는 아래쪽)으로 정렬
+  notes.sort((a, b) => {
+    if (a.is_starred !== b.is_starred) {
+      return a.is_starred ? -1 : 1;
+    }
+    const timeA = new Date(a.updated_at || a.created_at).getTime();
+    const timeB = new Date(b.updated_at || b.created_at).getTime();
+    return timeB - timeA;
+  });
+
+  const deletedNoteIds = new Set<string>();
+  for (const n of rawNotes) {
+    if (n.is_deleted) deletedNoteIds.add(n.id);
+  }
+  const activeAttachments = attachments.filter(
+    (att) => !deletedNoteIds.has(att.note_id)
+  );
 
   return {
     folders,
     notes,
-    attachments,
+    attachments: activeAttachments,
     counts: {
       all: unreadCount,
       unread: unreadCount,
       starred: starredCount,
       drafts: draftsCount,
+      shared: sharedCount,
       trash: trashCount,
-      attachments: attachments.length,
+      attachments: activeAttachments.length,
       folders: folderUnreadCounts,
       folderTotals: folderTotalCounts,
     },
@@ -479,7 +599,8 @@ export async function uploadNoteAttachments(
 
 export async function deleteAttachmentRecord(
   supabase: SupabaseClient,
-  attachment: Attachment
+  attachment: Attachment,
+  options?: { recordLog?: boolean }
 ): Promise<void> {
   if (attachment.file_path) {
     const { error: storageErr } = await supabase.storage
@@ -495,6 +616,17 @@ export async function deleteAttachmentRecord(
     .eq('id', attachment.id);
   if (error) {
     throw new Error(`[attachments] ${formatErrorMessage(error)}`);
+  }
+
+  if (options?.recordLog) {
+    // 첨부 파일함에서 삭제된 이력을 쪽지 상세에서 확인할 수 있도록 기록 (테이블 미생성 시 무시)
+    await supabase.from('attachment_deletion_logs').insert({
+      user_id: attachment.user_id,
+      note_id: attachment.note_id,
+      file_name: attachment.file_name,
+      file_size: attachment.file_size,
+      deleted_at: new Date().toISOString(),
+    });
   }
 }
 

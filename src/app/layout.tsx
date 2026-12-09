@@ -6,7 +6,7 @@ import { DialogProvider } from '@/components/DialogProvider';
 export const metadata: Metadata = {
   title: 'Web Note',
   description: '1인 전용 개인용 웹 쪽지 및 메모 시스템',
-  manifest: '/manifest.json',
+  manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
