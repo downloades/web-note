@@ -250,3 +250,4 @@ create policy "note_reads_delete_own"
   using (auth.uid() = user_id);
 
 grant select, insert, update, delete on public.note_reads to authenticated;
+ALTER FUNCTION public.handle_updated_at() SET search_path = '';
