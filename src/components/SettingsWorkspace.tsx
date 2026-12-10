@@ -17,6 +17,7 @@ import {
   EyeOff,
   Bell,
   BellOff,
+  Copy,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import type { Folder, NoteWithDetails } from '@/types/database';
@@ -95,6 +96,8 @@ export function SettingsWorkspace({
 
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [pwaGuideOpen, setPwaGuideOpen] = useState(false);
+  const [bgGuideOpen, setBgGuideOpen] = useState(false);
+  const [copiedSchemeUrl, setCopiedSchemeUrl] = useState<string | null>(null);
 
   // Web Push 알림 구독 상태
   const [pushSupported, setPushSupported] = useState(false);
@@ -801,6 +804,133 @@ export function SettingsWorkspace({
                   <p className="text-xs text-[#148F77] font-medium">
                     {pushMsg}
                   </p>
+                )}
+
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium',
+                        pushSupported
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                      )}
+                    >
+                      Service Worker {pushSupported ? '활성' : '미지원/대기'}
+                    </span>
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium',
+                        pushSubscribed
+                          ? 'bg-[#148F77]/12 text-[#148F77]'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                      )}
+                    >
+                      백그라운드 푸시 {pushSubscribed ? '연결됨' : '꺼짐'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBgGuideOpen((v) => !v)}
+                    className="text-xs font-semibold text-[#148F77] hover:underline cursor-pointer"
+                  >
+                    {bgGuideOpen
+                      ? '백그라운드·시작앱 안내 닫기'
+                      : '앱을 꺼도 알림 받기 / 시작앱 설정'}
+                  </button>
+                </div>
+
+                {bgGuideOpen && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-2.5 leading-relaxed">
+                    <p className="font-semibold text-slate-800 dark:text-slate-100">
+                      백그라운드 알림 및 Windows 시작앱 등록 방법
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      웹 보안 정책상 브라우저가 OS 시작프로그램을 직접 등록할
+                      수는 없지만, PWA 설치 후 아래 설정을 켜두면 앱/창을 꺼도
+                      알림을 받을 수 있습니다.
+                    </p>
+                    <div className="space-y-1.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-200">
+                        1. Windows PC (Edge / Chrome)
+                      </p>
+                      <p>
+                        • <strong>시작앱 등록:</strong> 주소창에 아래 주소를
+                        붙여넣어 Web Note 우클릭(또는 ⋮) →{' '}
+                        <em>로그인 시 자동 시작</em>을 켜세요.
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {['edge://apps', 'chrome://apps'].map((addr) => (
+                          <button
+                            key={addr}
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(addr);
+                                setCopiedSchemeUrl(addr);
+                                setTimeout(
+                                  () => setCopiedSchemeUrl(null),
+                                  1800
+                                );
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3 text-[#148F77]" />
+                            {copiedSchemeUrl === addr ? `${addr} 복사됨` : addr}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="pt-1">
+                        • <strong>창을 꺼도 알림 받기:</strong> 브라우저 시스템
+                        설정에서 <em>브라우저를 닫은 후에도 백그라운드 앱 계속 실행</em>
+                        을 켜주세요.
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {[
+                          'edge://settings/system',
+                          'chrome://settings/system',
+                        ].map((addr) => (
+                          <button
+                            key={addr}
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(addr);
+                                setCopiedSchemeUrl(addr);
+                                setTimeout(
+                                  () => setCopiedSchemeUrl(null),
+                                  1800
+                                );
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3 text-[#148F77]" />
+                            {copiedSchemeUrl === addr ? `${addr} 복사됨` : addr}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1 pt-1 border-t border-slate-200 dark:border-slate-700">
+                      <p className="font-semibold text-slate-700 dark:text-slate-200">
+                        2. Android 스마트폰
+                      </p>
+                      <p>
+                        • PWA 설치 후 위 <strong>알림 켜기</strong>를 활성화하면
+                        앱을 스와이프해 닫아도 FCM 푸시로 알림이 도착합니다.
+                      </p>
+                      <p>
+                        • 알림이 지연될 경우 휴대폰 설정 → 애플리케이션 → Web
+                        Note(또는 Chrome) → 배터리 → <strong>제한 없음</strong>
+                        으로 설정해 주세요.
+                      </p>
+                    </div>
+                  </div>
                 )}
               </div>
 
