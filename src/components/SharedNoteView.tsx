@@ -17,6 +17,7 @@ import {
   isHtmlContent,
   sanitizeHtml,
 } from '@/lib/utils';
+import ExternalLinkModal from '@/components/ExternalLinkModal';
 
 export interface SharedAttachmentItem {
   id: string;
@@ -53,6 +54,9 @@ export function SharedNoteView({
   const [printIncludeHeader, setPrintIncludeHeader] = useState(true);
   const [printIncludeMeta, setPrintIncludeMeta] = useState(true);
   const [printIncludeAttachments, setPrintIncludeAttachments] = useState(true);
+  const [externalLinkConfirmHref, setExternalLinkConfirmHref] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     if (!printPreviewOpen) return;
@@ -155,7 +159,15 @@ export function SharedNoteView({
           <div className="px-6 py-6 print:px-0 print:py-3">
             {hasHtml ? (
               <div
-                className="text-sm sm:text-base print:text-[14px] leading-relaxed text-slate-800 dark:text-slate-200 print:text-slate-900 break-words [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded-lg [&_img]:my-2 [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5"
+                onClick={(e) => {
+                  const anchor = (e.target as HTMLElement).closest('a');
+                  const href = anchor?.getAttribute('href');
+                  if (anchor && href) {
+                    e.preventDefault();
+                    setExternalLinkConfirmHref(href);
+                  }
+                }}
+                className="text-sm sm:text-base print:text-[14px] leading-relaxed text-slate-800 dark:text-slate-200 print:text-slate-900 break-words [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded-lg [&_img]:my-2 [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5"
                 dangerouslySetInnerHTML={{ __html: safeHtml }}
               />
             ) : (
@@ -444,6 +456,11 @@ export function SharedNoteView({
           </div>
         </div>
       )}
+
+      <ExternalLinkModal
+        href={externalLinkConfirmHref}
+        onClose={() => setExternalLinkConfirmHref(null)}
+      />
     </main>
   );
 }

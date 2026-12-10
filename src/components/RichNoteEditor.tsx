@@ -19,11 +19,173 @@ import {
   Highlighter,
   ChevronDown,
   Omega,
-  ExternalLink,
   Table as TableIcon,
   Check,
 } from 'lucide-react';
 import { cn, isHtmlContent, stripHtml } from '@/lib/utils';
+import ExternalLinkModal from '@/components/ExternalLinkModal';
+
+interface TableCellCoord {
+  cell: HTMLTableCellElement;
+  r1: number;
+  r2: number;
+  c1: number;
+  c2: number;
+}
+
+function getTableGrid(table: HTMLTableElement): TableCellCoord[] {
+  const occupied = new Map<string, boolean>();
+  const coords: TableCellCoord[] = [];
+  const rows = Array.from(table.rows);
+  for (let r = 0; r < rows.length; r++) {
+    let c = 0;
+    const cells = Array.from(rows[r].cells);
+    for (const cell of cells) {
+      while (occupied.get(`${r}:${c}`)) {
+        c++;
+      }
+      const rowSpan = Math.max(1, cell.rowSpan || 1);
+      const colSpan = Math.max(1, cell.colSpan || 1);
+      for (let dr = 0; dr < rowSpan; dr++) {
+        for (let dc = 0; dc < colSpan; dc++) {
+          occupied.set(`${r + dr}:${c + dc}`, true);
+        }
+      }
+      coords.push({
+        cell,
+        r1: r,
+        r2: r + rowSpan - 1,
+        c1: c,
+        c2: c + colSpan - 1,
+      });
+      c += colSpan;
+    }
+  }
+  return coords;
+}
+
+function getEdgeTextNode(
+  root: Node,
+  fromEnd: boolean
+): Text | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let last: Text | null = null;
+  let current = walker.nextNode() as Text | null;
+  while (current) {
+    if (!fromEnd) return current;
+    last = current;
+    current = walker.nextNode() as Text | null;
+  }
+  return last;
+}
+
+function findAffectedAnchorForDeletion(
+  editor: HTMLElement,
+  sel: Selection,
+  action: 'backspace' | 'delete' | 'cut'
+): HTMLAnchorElement | null {
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.startContainer)) return null;
+
+  const isTextAnchor = (a: HTMLAnchorElement | null): a is HTMLAnchorElement => {
+    if (!a || !editor.contains(a)) return false;
+    return (a.textContent || '').length > 0;
+  };
+
+  if (!range.collapsed) {
+    const commonEl =
+      range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+        ? range.commonAncestorContainer.parentElement
+        : (range.commonAncestorContainer as HTMLElement | null);
+    const directAnchor = commonEl?.closest('a') as HTMLAnchorElement | null;
+    if (isTextAnchor(directAnchor)) return directAnchor;
+
+    const anchors = Array.from(editor.querySelectorAll('a'));
+    for (const a of anchors) {
+      if (!isTextAnchor(a)) continue;
+      try {
+        if (range.intersectsNode(a)) return a;
+      } catch {
+        // ignore detached
+      }
+    }
+    return null;
+  }
+
+  if (action === 'cut') return null;
+
+  const container = range.startContainer;
+  const offset = range.startOffset;
+  const closestEl =
+    container.nodeType === Node.TEXT_NODE
+      ? container.parentElement
+      : (container as HTMLElement | null);
+  const insideAnchor = closestEl?.closest('a') as HTMLAnchorElement | null;
+
+  if (isTextAnchor(insideAnchor)) {
+    if (action === 'backspace') {
+      const firstText = getEdgeTextNode(insideAnchor, false);
+      const atStart =
+        (container === firstText && offset === 0) ||
+        (container === insideAnchor && offset === 0);
+      if (!atStart) return insideAnchor;
+    } else if (action === 'delete') {
+      const lastText = getEdgeTextNode(insideAnchor, true);
+      const atEnd =
+        (container === lastText && offset === lastText.length) ||
+        (container === insideAnchor &&
+          offset === insideAnchor.childNodes.length);
+      if (!atEnd) return insideAnchor;
+    }
+  }
+
+  // 커서가 <a> 바로 바깥 경계에 붙어 있는 경우 체크
+  if (action === 'backspace' && offset === 0) {
+    let cur: Node | null = container;
+    while (cur && cur !== editor) {
+      if (cur.previousSibling) {
+        const prev = cur.previousSibling;
+        if (prev instanceof HTMLAnchorElement && isTextAnchor(prev)) {
+          return prev;
+        }
+        if (prev instanceof HTMLElement) {
+          const found = prev.querySelector('a:last-of-type') as HTMLAnchorElement | null;
+          if (
+            isTextAnchor(found) &&
+            (prev.textContent || '').trimEnd().endsWith((found.textContent || '').trimEnd())
+          ) {
+            return found;
+          }
+        }
+        break;
+      }
+      cur = cur.parentNode;
+    }
+  }
+
+  if (action === 'delete') {
+    const atNodeEnd =
+      container.nodeType === Node.TEXT_NODE
+        ? offset === (container as Text).length
+        : offset === container.childNodes.length;
+    if (atNodeEnd) {
+      let cur: Node | null = container;
+      while (cur && cur !== editor) {
+        if (cur.nextSibling) {
+          const next = cur.nextSibling;
+          if (next instanceof HTMLAnchorElement && isTextAnchor(next)) {
+            return next;
+          }
+          break;
+        }
+        cur = cur.parentNode;
+      }
+    }
+  }
+
+  return null;
+}
 
 interface RichNoteEditorProps {
   value: string;
@@ -229,8 +391,15 @@ export function RichNoteEditor({
   const pendingFontSizeRef = useRef<number | null>(null);
   const isEditingSizeInputRef = useRef(false);
   const selectedImgRef = useRef<HTMLImageElement | null>(null);
+  const linkTargetImgRef = useRef<HTMLImageElement | null>(null);
+  const linkTargetAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const externalLinkTargetAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const tableSelectStartRef = useRef<HTMLTableCellElement | null>(null);
+  const isDraggingCellsRef = useRef(false);
   const selectedCellsRef = useRef<HTMLTableCellElement[]>([]);
+  const openTableMenuRef = useRef<
+    ((cells: HTMLTableCellElement[], anchorX?: number, anchorY?: number) => void) | null
+  >(null);
 
   const [mode, setMode] = useState<'editor' | 'text'>('editor');
   const [states, setStates] = useState<FormatStates>(DEFAULT_STATES);
@@ -274,6 +443,7 @@ export function RichNoteEditor({
     left: number;
     width: number;
     height: number;
+    href: string | null;
   } | null>(null);
 
   const [recentSymbols, setRecentSymbols] = useState<string[]>([
@@ -289,9 +459,18 @@ export function RichNoteEditor({
   ]);
 
   const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkTargetIsImg, setLinkTargetIsImg] = useState(false);
+  const [linkTargetHasExisting, setLinkTargetHasExisting] = useState(false);
   const [linkText, setLinkText] = useState('');
   const [linkUrl, setLinkUrl] = useState('https://');
-  const [activeLinkHref, setActiveLinkHref] = useState<string | null>(null);
+  const [externalLinkConfirmHref, setExternalLinkConfirmHref] = useState<
+    string | null
+  >(null);
+  const [linkDeleteConfirm, setLinkDeleteConfirm] = useState<{
+    anchor: HTMLAnchorElement;
+    range: Range;
+    action: 'backspace' | 'delete' | 'cut';
+  } | null>(null);
   const [textModeWarningOpen, setTextModeWarningOpen] = useState(false);
 
   // 최근 기호 불러오기
@@ -337,13 +516,28 @@ export function RichNoteEditor({
         setOpenMenu(null);
         setLinkModalOpen(false);
         setTextModeWarningOpen(false);
+        setLinkDeleteConfirm(null);
+        setTableContextMenu(null);
+      }
+    };
+    const handleWinMouseUp = () => {
+      if (tableSelectStartRef.current && isDraggingCellsRef.current) {
+        if (selectedCellsRef.current.length >= 2) {
+          openTableMenuRef.current?.(selectedCellsRef.current);
+        }
+        tableSelectStartRef.current = null;
+        isDraggingCellsRef.current = false;
+      } else if (tableSelectStartRef.current) {
+        tableSelectStartRef.current = null;
       }
     };
     document.addEventListener('mousedown', handleDocMouseDown);
     document.addEventListener('keydown', handleDocKeyDown);
+    window.addEventListener('mouseup', handleWinMouseUp);
     return () => {
       document.removeEventListener('mousedown', handleDocMouseDown);
       document.removeEventListener('keydown', handleDocKeyDown);
+      window.removeEventListener('mouseup', handleWinMouseUp);
     };
   }, []);
 
@@ -406,13 +600,61 @@ export function RichNoteEditor({
   };
 
   const exec = (command: string, commandValue?: string) => {
-    if (mode !== 'editor') return;
-    editorRef.current?.focus();
+    if (mode !== 'editor' || !editorRef.current) return;
+    const selectedCells = Array.from(
+      editorRef.current.querySelectorAll<HTMLTableCellElement>(
+        '.web-note-cell-selected'
+      )
+    );
+    if (selectedCells.length > 0) {
+      if (
+        command === 'justifyLeft' ||
+        command === 'justifyCenter' ||
+        command === 'justifyRight'
+      ) {
+        const align =
+          command === 'justifyLeft'
+            ? 'left'
+            : command === 'justifyCenter'
+              ? 'center'
+              : 'right';
+        selectedCells.forEach((cell) => {
+          cell.style.textAlign = align;
+          cell
+            .querySelectorAll<HTMLElement>('p, div, h1, h2, h3, h4, h5, h6')
+            .forEach((el) => {
+              el.style.textAlign = align;
+            });
+        });
+        setStates((prev) => ({
+          ...prev,
+          justifyLeft: align === 'left',
+          justifyCenter: align === 'center',
+          justifyRight: align === 'right',
+        }));
+        onChange(getCleanEditorHtml());
+        return;
+      }
+
+      const sel = window.getSelection();
+      if (sel) {
+        selectedCells.forEach((cell) => {
+          const r = document.createRange();
+          r.selectNodeContents(cell);
+          sel.removeAllRanges();
+          sel.addRange(r);
+          document.execCommand(command, false, commandValue);
+        });
+        sel.removeAllRanges();
+      }
+      onChange(getCleanEditorHtml());
+      return;
+    }
+
+    editorRef.current.focus();
     restoreSelection();
     document.execCommand(command, false, commandValue);
-    if (editorRef.current) {
-      onChange(editorRef.current.innerHTML);
-    }
+    onChange(getCleanEditorHtml());
     refreshSelectionState();
   };
 
@@ -420,6 +662,33 @@ export function RichNoteEditor({
     if (mode !== 'editor' || !editorRef.current) return;
     const clamped = Math.min(72, Math.max(7, pxValue));
     setFontSizeInput(String(clamped));
+
+    const selectedCells = Array.from(
+      editorRef.current.querySelectorAll<HTMLTableCellElement>(
+        '.web-note-cell-selected'
+      )
+    );
+    if (selectedCells.length > 0) {
+      const sel = window.getSelection();
+      if (sel) {
+        selectedCells.forEach((cell) => {
+          const r = document.createRange();
+          r.selectNodeContents(cell);
+          sel.removeAllRanges();
+          sel.addRange(r);
+          document.execCommand('fontSize', false, '7');
+        });
+        sel.removeAllRanges();
+      }
+      editorRef.current.querySelectorAll('font[size="7"]').forEach((el) => {
+        const span = document.createElement('span');
+        span.style.fontSize = `${clamped}px`;
+        span.innerHTML = el.innerHTML;
+        el.replaceWith(span);
+      });
+      onChange(getCleanEditorHtml());
+      return;
+    }
 
     if (focusEditor) {
       editorRef.current.focus();
@@ -447,7 +716,7 @@ export function RichNoteEditor({
         sel.removeAllRanges();
         sel.addRange(nextRange);
         savedRangeRef.current = nextRange.cloneRange();
-        onChange(editorRef.current.innerHTML);
+        onChange(getCleanEditorHtml());
       }
       return;
     }
@@ -462,7 +731,7 @@ export function RichNoteEditor({
       el.replaceWith(span);
     });
 
-    onChange(editorRef.current.innerHTML);
+    onChange(getCleanEditorHtml());
     refreshSelectionState();
   };
 
@@ -535,15 +804,60 @@ export function RichNoteEditor({
     refreshSelectionState();
   };
 
+  const openImageLinkModal = (img: HTMLImageElement) => {
+    if (mode !== 'editor' || !editorRef.current?.contains(img)) return;
+    linkTargetImgRef.current = img;
+    linkTargetAnchorRef.current = null;
+    const existingHref = img.closest('a')?.getAttribute('href') || '';
+    setLinkTargetIsImg(true);
+    setLinkTargetHasExisting(Boolean(existingHref));
+    setLinkText('');
+    setLinkUrl(existingHref || 'https://');
+    setOpenMenu(null);
+    setLinkModalOpen(true);
+  };
+
+  const openTextLinkEditModal = (anchor: HTMLAnchorElement) => {
+    if (mode !== 'editor' || !editorRef.current?.contains(anchor)) return;
+    linkTargetAnchorRef.current = anchor;
+    linkTargetImgRef.current = null;
+    setLinkTargetIsImg(false);
+    setLinkTargetHasExisting(true);
+    setLinkText(anchor.textContent || '');
+    setLinkUrl(anchor.getAttribute('href') || 'https://');
+    setOpenMenu(null);
+    setLinkModalOpen(true);
+  };
+
   const openLinkModal = () => {
     if (mode !== 'editor') return;
+    if (
+      selectedImgRef.current &&
+      editorRef.current?.contains(selectedImgRef.current)
+    ) {
+      openImageLinkModal(selectedImgRef.current);
+      return;
+    }
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode)) {
+      const anchorEl = (
+        sel.anchorNode?.nodeType === Node.TEXT_NODE
+          ? sel.anchorNode.parentElement
+          : (sel.anchorNode as HTMLElement | null)
+      )?.closest('a') as HTMLAnchorElement | null;
+      if (anchorEl && editorRef.current.contains(anchorEl)) {
+        openTextLinkEditModal(anchorEl);
+        return;
+      }
       savedRangeRef.current = sel.getRangeAt(0).cloneRange();
       setLinkText(sel.toString());
     } else {
       setLinkText('');
     }
+    linkTargetImgRef.current = null;
+    linkTargetAnchorRef.current = null;
+    setLinkTargetIsImg(false);
+    setLinkTargetHasExisting(false);
     setLinkUrl('https://');
     setOpenMenu(null);
     setLinkModalOpen(true);
@@ -554,7 +868,54 @@ export function RichNoteEditor({
     const rawUrl = linkUrl.trim();
     if (!rawUrl || rawUrl === 'https://') return;
     const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+
+    if (
+      linkTargetIsImg &&
+      linkTargetImgRef.current &&
+      editorRef.current?.contains(linkTargetImgRef.current)
+    ) {
+      const img = linkTargetImgRef.current;
+      const existingAnchor = img.closest('a');
+      if (existingAnchor && editorRef.current.contains(existingAnchor)) {
+        existingAnchor.setAttribute('href', safeUrl);
+        existingAnchor.setAttribute('target', '_blank');
+        existingAnchor.setAttribute('rel', 'noopener noreferrer');
+        existingAnchor.style.cursor = 'pointer';
+      } else {
+        const anchor = document.createElement('a');
+        anchor.setAttribute('href', safeUrl);
+        anchor.setAttribute('target', '_blank');
+        anchor.setAttribute('rel', 'noopener noreferrer');
+        anchor.style.cursor = 'pointer';
+        img.parentNode?.insertBefore(anchor, img);
+        anchor.appendChild(img);
+      }
+      updateSelectedImgBox();
+      onChange(getCleanEditorHtml());
+      setLinkModalOpen(false);
+      linkTargetImgRef.current = null;
+      return;
+    }
+
     const display = linkText.trim() || safeUrl;
+    if (
+      !linkTargetIsImg &&
+      linkTargetAnchorRef.current &&
+      editorRef.current?.contains(linkTargetAnchorRef.current)
+    ) {
+      const anchor = linkTargetAnchorRef.current;
+      anchor.setAttribute('href', safeUrl);
+      anchor.setAttribute('target', '_blank');
+      anchor.setAttribute('rel', 'noopener noreferrer');
+      anchor.style.color = '#2563EB';
+      anchor.style.textDecoration = 'underline';
+      anchor.style.cursor = 'pointer';
+      anchor.textContent = display;
+      onChange(getCleanEditorHtml());
+      setLinkModalOpen(false);
+      linkTargetAnchorRef.current = null;
+      return;
+    }
 
     editorRef.current?.focus();
     restoreSelection();
@@ -563,9 +924,43 @@ export function RichNoteEditor({
     document.execCommand('insertHTML', false, anchorHtml);
 
     if (editorRef.current) {
-      onChange(editorRef.current.innerHTML);
+      onChange(getCleanEditorHtml());
     }
     setLinkModalOpen(false);
+  };
+
+  const handleRemoveLink = () => {
+    if (linkTargetIsImg) {
+      const img = linkTargetImgRef.current;
+      if (img && editorRef.current?.contains(img)) {
+        const existingAnchor = img.closest('a');
+        if (existingAnchor && editorRef.current.contains(existingAnchor)) {
+          existingAnchor.parentNode?.insertBefore(img, existingAnchor);
+          if (existingAnchor.childNodes.length === 0) {
+            existingAnchor.remove();
+          }
+          updateSelectedImgBox();
+          onChange(getCleanEditorHtml());
+        }
+      }
+      setLinkModalOpen(false);
+      linkTargetImgRef.current = null;
+      return;
+    }
+
+    const anchor = linkTargetAnchorRef.current;
+    if (anchor && editorRef.current?.contains(anchor)) {
+      const parent = anchor.parentNode;
+      if (parent) {
+        while (anchor.firstChild) {
+          parent.insertBefore(anchor.firstChild, anchor);
+        }
+        anchor.remove();
+      }
+      onChange(getCleanEditorHtml());
+    }
+    setLinkModalOpen(false);
+    linkTargetAnchorRef.current = null;
   };
 
   const updateSelectedImgBox = useCallback(() => {
@@ -578,11 +973,13 @@ export function RichNoteEditor({
     }
     const imgRect = img.getBoundingClientRect();
     const wrapRect = wrapper.getBoundingClientRect();
+    const anchorHref = img.closest('a')?.getAttribute('href') || null;
     setSelectedImgBox({
       top: imgRect.top - wrapRect.top,
       left: imgRect.left - wrapRect.left,
       width: imgRect.width,
       height: imgRect.height,
+      href: anchorHref,
     });
   }, []);
 
@@ -780,6 +1177,9 @@ export function RichNoteEditor({
 
   const getCleanEditorHtml = useCallback((): string => {
     if (!editorRef.current) return '';
+    if (!editorRef.current.querySelector('.web-note-cell-selected')) {
+      return editorRef.current.innerHTML;
+    }
     const clone = editorRef.current.cloneNode(true) as HTMLElement;
     clone
       .querySelectorAll('.web-note-cell-selected')
@@ -787,70 +1187,71 @@ export function RichNoteEditor({
     return clone.innerHTML;
   }, []);
 
-  const selectTableCellRange = useCallback(
-    (startCell: HTMLTableCellElement, endCell: HTMLTableCellElement) => {
-      const table = startCell.closest('table');
-      if (!table || endCell.closest('table') !== table) return;
+  const selectTableCellRange = (
+    startCell: HTMLTableCellElement,
+    endCell: HTMLTableCellElement
+  ) => {
+    const table = startCell.closest('table');
+    if (!table || endCell.closest('table') !== table) return;
 
-      const startRow = startCell.parentElement as HTMLTableRowElement | null;
-      const endRow = endCell.parentElement as HTMLTableRowElement | null;
-      if (!startRow || !endRow) return;
+    const grid = getTableGrid(table);
+    const startCoord = grid.find((item) => item.cell === startCell);
+    const endCoord = grid.find((item) => item.cell === endCell);
+    if (!startCoord || !endCoord) return;
 
-      const r1 = Math.min(startRow.rowIndex, endRow.rowIndex);
-      const r2 = Math.max(startRow.rowIndex, endRow.rowIndex);
-      const c1 = Math.min(startCell.cellIndex, endCell.cellIndex);
-      const c2 = Math.max(startCell.cellIndex, endCell.cellIndex);
+    const r1 = Math.min(startCoord.r1, endCoord.r1);
+    const r2 = Math.max(startCoord.r2, endCoord.r2);
+    const c1 = Math.min(startCoord.c1, endCoord.c1);
+    const c2 = Math.max(startCoord.c2, endCoord.c2);
 
-      clearSelectedCells();
-      const next: HTMLTableCellElement[] = [];
-      const rows = Array.from(table.rows);
-      for (let r = r1; r <= r2; r++) {
-        const row = rows[r];
-        if (!row) continue;
-        const cells = Array.from(row.cells);
-        for (let c = c1; c <= c2; c++) {
-          const cell = cells[c];
-          if (cell) {
-            cell.classList.add('web-note-cell-selected');
-            next.push(cell);
-          }
-        }
+    clearSelectedCells();
+    const next: HTMLTableCellElement[] = [];
+    for (const item of grid) {
+      const intersects =
+        item.r1 <= r2 && item.r2 >= r1 && item.c1 <= c2 && item.c2 >= c1;
+      if (intersects) {
+        item.cell.classList.add('web-note-cell-selected');
+        next.push(item.cell);
       }
-      selectedCellsRef.current = next;
-    },
-    [clearSelectedCells]
-  );
+    }
+    selectedCellsRef.current = next;
+  };
 
-  const openTableMenuForCells = useCallback(
-    (cells: HTMLTableCellElement[], anchorX?: number, anchorY?: number) => {
-      const wrapper = editorWrapperRef.current;
-      if (!wrapper || cells.length === 0) return;
-      const wrapRect = wrapper.getBoundingClientRect();
-      const lastCell = cells[cells.length - 1];
-      const cellRect = lastCell.getBoundingClientRect();
+  const openTableMenuForCells = (
+    cells: HTMLTableCellElement[],
+    anchorX?: number,
+    anchorY?: number
+  ) => {
+    const wrapper = editorWrapperRef.current;
+    if (!wrapper || cells.length === 0) return;
+    const wrapRect = wrapper.getBoundingClientRect();
+    const lastCell = cells[cells.length - 1];
+    const cellRect = lastCell.getBoundingClientRect();
 
-      const rawLeft =
-        anchorX !== undefined
-          ? anchorX - wrapRect.left
-          : cellRect.right - wrapRect.left + 4;
-      const rawTop =
-        anchorY !== undefined
-          ? anchorY - wrapRect.top + 6
-          : cellRect.bottom - wrapRect.top + 4;
+    const rawLeft =
+      anchorX !== undefined
+        ? anchorX - wrapRect.left
+        : cellRect.right - wrapRect.left + 4;
+    const rawTop =
+      anchorY !== undefined
+        ? anchorY - wrapRect.top + 6
+        : cellRect.bottom - wrapRect.top + 4;
 
-      const left = Math.max(8, Math.min(wrapRect.width - 224, rawLeft));
-      const top = Math.max(8, Math.min(wrapRect.height - 190, rawTop));
-      const bg = lastCell.style.backgroundColor || '#ffffff';
+    const left = Math.max(8, Math.min(wrapRect.width - 224, rawLeft));
+    const top = Math.max(8, Math.min(wrapRect.height - 210, rawTop));
+    const bg = lastCell.style.backgroundColor || '#ffffff';
 
-      setTableContextMenu({
-        top,
-        left,
-        canMerge: cells.length >= 2,
-        bgColor: bg.startsWith('#') ? bg : '#ffffff',
-      });
-    },
-    []
-  );
+    setTableContextMenu({
+      top,
+      left,
+      canMerge: cells.length >= 2,
+      bgColor: bg.startsWith('#') ? bg : '#ffffff',
+    });
+  };
+
+  useEffect(() => {
+    openTableMenuRef.current = openTableMenuForCells;
+  });
 
   const handleApplyCellBgColor = (color: string) => {
     const editor = editorRef.current;
@@ -862,42 +1263,61 @@ export function RichNoteEditor({
       domCells.length > 0 ? domCells : [...selectedCellsRef.current];
     if (targets.length === 0) return;
     targets.forEach((cell) => {
-      cell.style.setProperty('background-color', color);
-      cell.classList.remove('web-note-cell-selected');
+      if (color) {
+        cell.style.setProperty('background-color', color);
+      } else {
+        cell.style.removeProperty('background-color');
+      }
     });
-    setTableContextMenu((prev) => (prev ? { ...prev, bgColor: color } : null));
+    clearSelectedCells();
+    setTableContextMenu(null);
     onChange(getCleanEditorHtml());
   };
 
+  const getTargetTableCells = (): HTMLTableCellElement[] => {
+    const editor = editorRef.current;
+    if (!editor) return [];
+    const domCells = Array.from(
+      editor.querySelectorAll<HTMLTableCellElement>('.web-note-cell-selected')
+    );
+    return domCells.length > 0 ? domCells : [...selectedCellsRef.current];
+  };
+
   const handleMergeSelectedCells = () => {
-    const cells = selectedCellsRef.current;
+    const cells = getTargetTableCells();
     if (cells.length < 2) return;
     const table = cells[0].closest('table');
     if (!table) return;
+
+    const grid = getTableGrid(table);
+    const selectedSet = new Set(cells);
+    const selectedCoords = grid
+      .filter((item) => selectedSet.has(item.cell))
+      .sort((a, b) => (a.r1 !== b.r1 ? a.r1 - b.r1 : a.c1 - b.c1));
+
+    if (selectedCoords.length < 2) return;
 
     let minR = Infinity;
     let maxR = -1;
     let minC = Infinity;
     let maxC = -1;
-    for (const cell of cells) {
-      const row = cell.parentElement as HTMLTableRowElement | null;
-      if (!row) continue;
-      minR = Math.min(minR, row.rowIndex);
-      maxR = Math.max(maxR, row.rowIndex);
-      minC = Math.min(minC, cell.cellIndex);
-      maxC = Math.max(maxC, cell.cellIndex);
+    for (const item of selectedCoords) {
+      minR = Math.min(minR, item.r1);
+      maxR = Math.max(maxR, item.r2);
+      minC = Math.min(minC, item.c1);
+      maxC = Math.max(maxC, item.c2);
     }
 
-    const firstCell = cells[0];
-    const contents = cells
-      .map((c) => c.innerHTML.replace(/<br\s*\/?>/gi, '').trim())
+    const firstCell = selectedCoords[0].cell;
+    const contents = selectedCoords
+      .map((item) => item.cell.innerHTML.replace(/<br\s*\/?>/gi, '').trim())
       .filter(Boolean);
     firstCell.innerHTML = contents.length > 0 ? contents.join('<br>') : '<br>';
     firstCell.colSpan = Math.max(1, maxC - minC + 1);
     firstCell.rowSpan = Math.max(1, maxR - minR + 1);
 
-    for (let i = 1; i < cells.length; i++) {
-      cells[i].remove();
+    for (let i = 1; i < selectedCoords.length; i++) {
+      selectedCoords[i].cell.remove();
     }
 
     clearSelectedCells();
@@ -906,33 +1326,80 @@ export function RichNoteEditor({
   };
 
   const handleSplitCell = (dir: 'row' | 'col') => {
-    const cell = selectedCellsRef.current[0];
+    const cell = getTargetTableCells()[0];
     if (!cell) return;
     const row = cell.parentElement as HTMLTableRowElement | null;
     const table = cell.closest('table');
     if (!row || !table) return;
 
+    const grid = getTableGrid(table);
+    const coord = grid.find((item) => item.cell === cell);
+    if (!coord) return;
+
     if (dir === 'col') {
       if (cell.colSpan > 1) {
         cell.colSpan -= 1;
+        const newCell = document.createElement('td');
+        newCell.style.cssText = cell.style.cssText;
+        newCell.rowSpan = cell.rowSpan;
+        newCell.colSpan = 1;
+        newCell.innerHTML = '<br>';
+        row.insertBefore(newCell, cell.nextSibling);
+      } else {
+        for (const item of grid) {
+          if (
+            item.cell !== cell &&
+            item.c1 <= coord.c1 &&
+            item.c2 >= coord.c1
+          ) {
+            item.cell.colSpan = (item.cell.colSpan || 1) + 1;
+          }
+        }
+        const newCell = document.createElement('td');
+        newCell.style.cssText = cell.style.cssText;
+        newCell.rowSpan = cell.rowSpan;
+        newCell.colSpan = 1;
+        newCell.innerHTML = '<br>';
+        row.insertBefore(newCell, cell.nextSibling);
       }
-      const newCell = document.createElement('td');
-      newCell.style.cssText = cell.style.cssText;
-      newCell.innerHTML = '<br>';
-      row.insertBefore(newCell, cell.nextSibling);
     } else {
       if (cell.rowSpan > 1) {
+        const targetRowIdx = coord.r2;
         cell.rowSpan -= 1;
-      }
-      const newRow = document.createElement('tr');
-      const colCount = row.cells.length;
-      for (let i = 0; i < colCount; i++) {
+        const targetRow = table.rows[targetRowIdx];
+        if (targetRow) {
+          const newCell = document.createElement('td');
+          newCell.style.cssText = cell.style.cssText;
+          newCell.colSpan = cell.colSpan;
+          newCell.rowSpan = 1;
+          newCell.innerHTML = '<br>';
+          const afterItem = grid.find(
+            (item) =>
+              item.r1 === targetRowIdx &&
+              item.c1 > coord.c1 &&
+              item.cell.parentElement === targetRow
+          );
+          targetRow.insertBefore(newCell, afterItem?.cell || null);
+        }
+      } else {
+        for (const item of grid) {
+          if (
+            item.cell !== cell &&
+            item.r1 <= coord.r1 &&
+            item.r2 >= coord.r1
+          ) {
+            item.cell.rowSpan = (item.cell.rowSpan || 1) + 1;
+          }
+        }
+        const newRow = document.createElement('tr');
         const td = document.createElement('td');
-        td.style.cssText = row.cells[i]?.style.cssText || cell.style.cssText;
+        td.style.cssText = cell.style.cssText;
+        td.colSpan = cell.colSpan;
+        td.rowSpan = 1;
         td.innerHTML = '<br>';
         newRow.appendChild(td);
+        row.parentElement?.insertBefore(newRow, row.nextSibling);
       }
-      row.parentElement?.insertBefore(newRow, row.nextSibling);
     }
 
     clearSelectedCells();
@@ -941,7 +1408,7 @@ export function RichNoteEditor({
   };
 
   const handleInsertTableRowCol = (dir: 'row' | 'col') => {
-    const cell = selectedCellsRef.current[0];
+    const cell = getTargetTableCells()[0];
     if (!cell) return;
     const row = cell.parentElement as HTMLTableRowElement | null;
     const table = cell.closest('table');
@@ -952,6 +1419,7 @@ export function RichNoteEditor({
       for (let i = 0; i < row.cells.length; i++) {
         const td = document.createElement('td');
         td.style.cssText = row.cells[i].style.cssText;
+        td.colSpan = row.cells[i].colSpan || 1;
         td.innerHTML = '<br>';
         newRow.appendChild(td);
       }
@@ -973,32 +1441,96 @@ export function RichNoteEditor({
   };
 
   const handleDeleteTableRowCol = (dir: 'row' | 'col') => {
-    const cell = selectedCellsRef.current[0];
-    if (!cell) return;
-    const row = cell.parentElement as HTMLTableRowElement | null;
-    const table = cell.closest('table');
-    if (!row || !table) return;
+    const cells = getTargetTableCells();
+    if (cells.length === 0) return;
+    const table = cells[0].closest('table');
+    if (!table) return;
 
     if (dir === 'row') {
-      if (table.rows.length <= 1) {
+      const rowsToDelete = new Set<HTMLTableRowElement>();
+      for (const c of cells) {
+        const r = c.parentElement as HTMLTableRowElement | null;
+        if (r) rowsToDelete.add(r);
+      }
+      if (rowsToDelete.size >= table.rows.length) {
         table.remove();
       } else {
-        row.remove();
+        rowsToDelete.forEach((r) => r.remove());
       }
     } else {
-      const idx = cell.cellIndex;
-      if (row.cells.length <= 1) {
+      const grid = getTableGrid(table);
+      const colsToDelete = new Set<number>();
+      for (const item of grid) {
+        if (cells.includes(item.cell)) {
+          for (let col = item.c1; col <= item.c2; col++) {
+            colsToDelete.add(col);
+          }
+        }
+      }
+      const maxCol = grid.reduce((m, item) => Math.max(m, item.c2), -1);
+      if (colsToDelete.size >= maxCol + 1) {
         table.remove();
       } else {
-        for (const r of Array.from(table.rows)) {
-          r.cells[idx]?.remove();
+        for (const item of grid) {
+          let overlap = 0;
+          for (let col = item.c1; col <= item.c2; col++) {
+            if (colsToDelete.has(col)) overlap++;
+          }
+          if (overlap === 0) continue;
+          const span = item.c2 - item.c1 + 1;
+          if (overlap >= span) {
+            item.cell.remove();
+          } else {
+            item.cell.colSpan = Math.max(1, span - overlap);
+          }
         }
+        Array.from(table.rows).forEach((r) => {
+          if (r.cells.length === 0) r.remove();
+        });
+        if (table.rows.length === 0) table.remove();
       }
     }
 
     clearSelectedCells();
     setTableContextMenu(null);
     onChange(getCleanEditorHtml());
+  };
+
+  const handleDeleteWholeTable = () => {
+    const cell = getTargetTableCells()[0];
+    const table = cell?.closest('table');
+    if (table) {
+      table.remove();
+    }
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+  };
+
+  const handleClearOrDeleteSelectedCells = (): boolean => {
+    const editor = editorRef.current;
+    if (!editor) return false;
+    const domCells = Array.from(
+      editor.querySelectorAll<HTMLTableCellElement>('.web-note-cell-selected')
+    );
+    const cells =
+      domCells.length > 0 ? domCells : [...selectedCellsRef.current];
+    if (cells.length < 2) return false;
+    const table = cells[0]?.closest('table');
+    if (!table) return false;
+
+    const totalCells = table.querySelectorAll('td, th').length;
+    if (cells.length >= totalCells) {
+      table.remove();
+    } else {
+      cells.forEach((cell) => {
+        cell.innerHTML = '<br>';
+      });
+    }
+    clearSelectedCells();
+    setTableContextMenu(null);
+    onChange(getCleanEditorHtml());
+    return true;
   };
 
   const handleInsertTable = (
@@ -1835,13 +2367,16 @@ export function RichNoteEditor({
                 startTableResize(e, resizeHit);
                 return;
               }
+              if (e.button !== 0) return;
               const cell = (e.target as HTMLElement).closest(
                 'td, th'
               ) as HTMLTableCellElement | null;
               if (cell && editorRef.current?.contains(cell)) {
                 tableSelectStartRef.current = cell;
+                isDraggingCellsRef.current = false;
               } else {
                 tableSelectStartRef.current = null;
+                isDraggingCellsRef.current = false;
                 clearSelectedCells();
                 setTableContextMenu(null);
               }
@@ -1856,14 +2391,15 @@ export function RichNoteEditor({
                 const endCell = (e.target as HTMLElement).closest(
                   'td, th'
                 ) as HTMLTableCellElement | null;
-                if (
-                  endCell &&
-                  editorRef.current.contains(endCell) &&
-                  endCell !== tableSelectStartRef.current
-                ) {
-                  e.preventDefault();
-                  window.getSelection()?.removeAllRanges();
-                  selectTableCellRange(tableSelectStartRef.current, endCell);
+                if (endCell && editorRef.current.contains(endCell)) {
+                  if (endCell !== tableSelectStartRef.current) {
+                    isDraggingCellsRef.current = true;
+                  }
+                  if (isDraggingCellsRef.current) {
+                    e.preventDefault();
+                    window.getSelection()?.removeAllRanges();
+                    selectTableCellRange(tableSelectStartRef.current, endCell);
+                  }
                 }
                 return;
               }
@@ -1894,21 +2430,76 @@ export function RichNoteEditor({
                 );
               }
             }}
+            onKeyDown={(e) => {
+              if (!editorRef.current) return;
+              if (selectedCellsRef.current.length >= 2) {
+                if (e.key === 'Delete' || e.key === 'Backspace') {
+                  e.preventDefault();
+                  handleClearOrDeleteSelectedCells();
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  clearSelectedCells();
+                  setTableContextMenu(null);
+                  return;
+                }
+              }
+              if (
+                (e.key === 'Backspace' || e.key === 'Delete') &&
+                !e.nativeEvent.isComposing
+              ) {
+                const sel = window.getSelection();
+                if (sel) {
+                  const affected = findAffectedAnchorForDeletion(
+                    editorRef.current,
+                    sel,
+                    e.key === 'Backspace' ? 'backspace' : 'delete'
+                  );
+                  if (affected) {
+                    e.preventDefault();
+                    setLinkDeleteConfirm({
+                      anchor: affected,
+                      range: sel.getRangeAt(0).cloneRange(),
+                      action: e.key === 'Backspace' ? 'backspace' : 'delete',
+                    });
+                    return;
+                  }
+                }
+              }
+            }}
+            onCut={(e) => {
+              if (!editorRef.current) return;
+              const sel = window.getSelection();
+              if (!sel) return;
+              const affected = findAffectedAnchorForDeletion(
+                editorRef.current,
+                sel,
+                'cut'
+              );
+              if (affected) {
+                e.preventDefault();
+                setLinkDeleteConfirm({
+                  anchor: affected,
+                  range: sel.getRangeAt(0).cloneRange(),
+                  action: 'cut',
+                });
+              }
+            }}
             onKeyUp={handleEditorKeyUp}
             onMouseUp={() => {
               if (
                 tableSelectStartRef.current &&
+                isDraggingCellsRef.current &&
                 selectedCellsRef.current.length >= 2
               ) {
                 openTableMenuForCells(selectedCellsRef.current);
-              } else if (
-                tableSelectStartRef.current &&
-                selectedCellsRef.current.length <= 1
-              ) {
+              } else if (tableSelectStartRef.current) {
                 clearSelectedCells();
                 setTableContextMenu(null);
               }
               tableSelectStartRef.current = null;
+              isDraggingCellsRef.current = false;
               handleEditorMouseUp();
             }}
             onPaste={handlePaste}
@@ -1917,15 +2508,17 @@ export function RichNoteEditor({
               if (targetEl.tagName === 'IMG') {
                 selectedImgRef.current = targetEl as HTMLImageElement;
                 updateSelectedImgBox();
-              } else {
-                selectedImgRef.current = null;
-                setSelectedImgBox(null);
+                return;
               }
-              const anchor = targetEl.closest('a');
-              if (anchor && anchor.getAttribute('href')) {
-                setActiveLinkHref(anchor.getAttribute('href'));
-              } else {
-                setActiveLinkHref(null);
+              selectedImgRef.current = null;
+              setSelectedImgBox(null);
+
+              const anchor = targetEl.closest('a') as HTMLAnchorElement | null;
+              const href = anchor?.getAttribute('href');
+              if (anchor && href) {
+                e.preventDefault();
+                externalLinkTargetAnchorRef.current = anchor;
+                setExternalLinkConfirmHref(href);
               }
             }}
             data-placeholder={placeholder}
@@ -2175,6 +2768,31 @@ export function RichNoteEditor({
                   </button>
                 </div>
               </div>
+
+              <div className="pt-1 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                {tableContextMenu.canMerge && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleClearOrDeleteSelectedCells();
+                    }}
+                    className="flex-1 h-6 px-2 rounded-[3px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    내용 지우기 (Del)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleDeleteWholeTable();
+                  }}
+                  className="flex-1 h-6 px-2 rounded-[3px] border border-rose-200 dark:border-rose-800/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-300 font-medium cursor-pointer"
+                >
+                  표 삭제
+                </button>
+              </div>
             </div>
           )}
 
@@ -2218,6 +2836,36 @@ export function RichNoteEditor({
                 {Math.round(selectedImgBox.height)}
               </span>
               <div className="pointer-events-auto absolute -top-7 right-0 flex items-center gap-1 rounded-md bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-white shadow-md">
+                {selectedImgBox.href && (
+                  <>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setExternalLinkConfirmHref(selectedImgBox.href);
+                      }}
+                      className="px-1.5 py-0.5 rounded text-sky-300 hover:bg-white/15 cursor-pointer whitespace-nowrap"
+                    >
+                      링크 열기
+                    </button>
+                    <span className="text-white/30">|</span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const img = selectedImgRef.current;
+                    if (!img) return;
+                    openImageLinkModal(img);
+                  }}
+                  className="px-1.5 py-0.5 rounded hover:bg-white/15 cursor-pointer whitespace-nowrap"
+                >
+                  {selectedImgBox.href ? '링크 수정' : '링크 추가'}
+                </button>
+                <span className="text-white/30">|</span>
                 <button
                   type="button"
                   onMouseDown={(e) => {
@@ -2242,7 +2890,16 @@ export function RichNoteEditor({
                     e.stopPropagation();
                     const img = selectedImgRef.current;
                     if (!img) return;
-                    img.remove();
+                    const parentAnchor = img.closest('a');
+                    if (
+                      parentAnchor &&
+                      editorRef.current?.contains(parentAnchor) &&
+                      parentAnchor.textContent?.trim() === ''
+                    ) {
+                      parentAnchor.remove();
+                    } else {
+                      img.remove();
+                    }
                     selectedImgRef.current = null;
                     setSelectedImgBox(null);
                     onChange(getCleanEditorHtml());
@@ -2262,24 +2919,6 @@ export function RichNoteEditor({
           placeholder={placeholder}
           className="flex-1 min-h-[340px] w-full p-5 text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 bg-transparent focus:outline-none resize-none"
         />
-      )}
-
-      {/* 에디터 내 링크 클릭 시 바로가기 바 */}
-      {activeLinkHref && mode === 'editor' && (
-        <div className="px-4 py-1.5 bg-blue-50 dark:bg-blue-950/40 border-t border-blue-100 dark:border-blue-900 flex items-center justify-between gap-2 text-xs">
-          <span className="truncate text-blue-700 dark:text-blue-300">
-            연결된 링크: {activeLinkHref}
-          </span>
-          <a
-            href={activeLinkHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline shrink-0"
-          >
-            새 탭에서 열기
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
       )}
 
       {/* 하단 모드 전환 (Editor / TEXT) */}
@@ -2316,10 +2955,10 @@ export function RichNoteEditor({
         </div>
       </div>
 
-      {/* 링크 삽입 웹 모달 */}
+      {/* 링크 삽입/수정 웹 모달 */}
       {linkModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
@@ -2327,25 +2966,34 @@ export function RichNoteEditor({
           }}
         >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleConfirmLink}
             className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-5 space-y-4"
           >
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              링크 추가
+              {linkTargetIsImg
+                ? linkTargetHasExisting
+                  ? '이미지 링크 수정'
+                  : '이미지에 링크 추가'
+                : linkTargetHasExisting
+                  ? '링크 수정'
+                  : '링크 추가'}
             </h3>
             <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  표시할 텍스트 (선택)
-                </label>
-                <input
-                  type="text"
-                  value={linkText}
-                  onChange={(e) => setLinkText(e.target.value)}
-                  placeholder="비워두면 URL이 그대로 표시됩니다"
-                  className="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
-              </div>
+              {!linkTargetIsImg && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    표시할 텍스트 (선택)
+                  </label>
+                  <input
+                    type="text"
+                    value={linkText}
+                    onChange={(e) => setLinkText(e.target.value)}
+                    placeholder="비워두면 URL이 그대로 표시됩니다"
+                    className="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
                   이동할 URL
@@ -2361,24 +3009,164 @@ export function RichNoteEditor({
                 />
               </div>
             </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div>
+                {linkTargetHasExisting && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveLink}
+                    className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                  >
+                    링크 제거
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLinkModalOpen(false)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-[#148F77] hover:bg-[#0D9488] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                >
+                  확인
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 하이퍼링크 일부 삭제 시 링크 해제 경고 모달 */}
+      {linkDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              const saved = linkDeleteConfirm.range;
+              setLinkDeleteConfirm(null);
+              editorRef.current?.focus();
+              const sel = window.getSelection();
+              if (sel) {
+                sel.removeAllRanges();
+                sel.addRange(saved);
+              }
+            }
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-5 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                하이퍼링크가 지워집니다
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                하이퍼링크가 걸린 글의 일부를 삭제하면 연결된 하이퍼링크가 함께
+                지워집니다. 계속하시겠습니까?
+              </p>
+            </div>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setLinkModalOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                onClick={() => {
+                  const saved = linkDeleteConfirm.range;
+                  setLinkDeleteConfirm(null);
+                  editorRef.current?.focus();
+                  const sel = window.getSelection();
+                  if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(saved);
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 취소
               </button>
               <button
-                type="submit"
+                type="button"
+                autoFocus
+                onClick={() => {
+                  const { anchor, range, action } = linkDeleteConfirm;
+                  setLinkDeleteConfirm(null);
+                  if (anchor && editorRef.current?.contains(anchor)) {
+                    const parent = anchor.parentNode;
+                    if (parent) {
+                      while (anchor.firstChild) {
+                        parent.insertBefore(anchor.firstChild, anchor);
+                      }
+                      anchor.remove();
+                    }
+                  }
+                  editorRef.current?.focus();
+                  const sel = window.getSelection();
+                  if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                  }
+                  document.execCommand(
+                    action === 'delete' ? 'forwardDelete' : 'delete'
+                  );
+                  if (editorRef.current) {
+                    onChange(getCleanEditorHtml());
+                  }
+                }}
                 className="px-4 py-1.5 rounded-lg bg-[#148F77] hover:bg-[#0D9488] text-white text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 확인
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
+
+      <ExternalLinkModal
+        href={externalLinkConfirmHref}
+        onClose={() => {
+          setExternalLinkConfirmHref(null);
+          externalLinkTargetAnchorRef.current = null;
+          editorRef.current?.focus();
+        }}
+        onEdit={() => {
+          const anchor = externalLinkTargetAnchorRef.current;
+          setExternalLinkConfirmHref(null);
+          externalLinkTargetAnchorRef.current = null;
+          if (anchor && editorRef.current?.contains(anchor)) {
+            const imgInside = anchor.querySelector('img');
+            if (imgInside && (anchor.textContent || '').trim() === '') {
+              openImageLinkModal(imgInside as HTMLImageElement);
+            } else {
+              openTextLinkEditModal(anchor);
+            }
+          }
+        }}
+        onRemove={() => {
+          const anchor = externalLinkTargetAnchorRef.current;
+          setExternalLinkConfirmHref(null);
+          externalLinkTargetAnchorRef.current = null;
+          if (anchor && editorRef.current?.contains(anchor)) {
+            const parent = anchor.parentNode;
+            if (parent) {
+              while (anchor.firstChild) {
+                parent.insertBefore(anchor.firstChild, anchor);
+              }
+              anchor.remove();
+            }
+            if (selectedImgRef.current) {
+              updateSelectedImgBox();
+            }
+            onChange(getCleanEditorHtml());
+          }
+          editorRef.current?.focus();
+        }}
+      />
 
       {/* Editor -> TEXT 전환 서식 손실 안내 모달 */}
       {textModeWarningOpen && (

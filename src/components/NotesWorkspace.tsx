@@ -73,6 +73,7 @@ import {
   validateAttachmentBatch,
 } from '@/lib/workspaceData';
 import { AppShell, type SidebarCounts } from '@/components/AppShell';
+import ExternalLinkModal from '@/components/ExternalLinkModal';
 import { FolderManageModal } from '@/components/FolderManageModal';
 import { RichNoteEditor } from '@/components/RichNoteEditor';
 import { WebSelect } from '@/components/WebSelect';
@@ -320,6 +321,8 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const [saveDone, setSaveDone] = useState(false);
   const [uploadItems, setUploadItems] = useState<UploadProgressItem[]>([]);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const savingLockRef = useRef(false);
   const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
 
@@ -330,9 +333,12 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewName, setPreviewName] = useState<string>('');
 
-  // 단축키 안내 모달 & 공유 링크 모달
+  // 단축키 안내 모달 & 공유 링크 모달 & 외부 링크 이동 확인 모달
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [externalLinkConfirmHref, setExternalLinkConfirmHref] = useState<
+    string | null
+  >(null);
   const [activeShare, setActiveShare] = useState<NoteShare | null>(null);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -443,19 +449,24 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   }, [listWidth]);
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadError(null);
     try {
       const snap = await fetchWorkspaceSnapshot(supabase, userId);
+      if (seq !== loadSeqRef.current) return;
       setFolders(snap.folders);
       setNotes(snap.notes);
       setCounts(snap.counts);
       setStorageUsedBytes(snap.storageUsedBytes);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       const msg = formatErrorMessage(err);
       console.error('Failed to load workspace:', msg, err);
       setLoadError(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [supabase, userId]);
 
@@ -507,14 +518,9 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   }, [supabase, userId, loadData]);
 
   const startNewCompose = useCallback(() => {
-    const defaultFolder =
-      activeBox !== 'all' &&
-      activeBox !== 'starred' &&
-      activeBox !== 'self' &&
-      activeBox !== 'drafts' &&
-      activeBox !== 'trash'
-        ? activeBox
-        : '';
+    const defaultFolder = folders.some((f) => f.id === activeBox)
+      ? activeBox
+      : '';
     autoSavedNoteIdRef.current = null;
     setSaveDone(false);
     setEditingNoteId(null);
@@ -530,7 +536,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     setIsComposing(true);
     setReaderOpen(true);
     setMobileView('detail');
-  }, [activeBox]);
+  }, [activeBox, folders]);
 
   useEffect(() => {
     const qBox = searchParams.get('box');
@@ -943,10 +949,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         });
         row.alignment = { vertical: 'top', wrapText: true };
 
-        // 본문에 복붙된 모든 base64 이미지를 엑셀 셀(I열, J열, K열...)에 전부 삽입
+        // 본문에 복붙된 모든 base64 이미지를 엑셀 셀(J열, K열...)에 전부 삽입
         const imgMatches = Array.from(
           (n.content || '').matchAll(
-            /<img[^>]+src=["'](data:image\/(png|jpeg|jpg|gif);base64,([^"']+))["']/gi
+            /<img[^>]+src=["'](data:image\/([a-z0-9+.-]+);base64,([^"']+))["']/gi
           )
         );
         if (imgMatches.length > 0) {
@@ -955,9 +961,12 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
           for (let imgIdx = 0; imgIdx < imgMatches.length; imgIdx++) {
             const match = imgMatches[imgIdx];
             const extRaw = match[2].toLowerCase();
-            const ext =
-              extRaw === 'jpg' ? 'jpeg' : (extRaw as 'png' | 'jpeg' | 'gif');
-            const base64Data = match[1];
+            const isNativeExcelExt =
+              extRaw === 'png' ||
+              extRaw === 'jpeg' ||
+              extRaw === 'jpg' ||
+              extRaw === 'gif';
+            const rawDataUrl = match[1];
             const colIndex0 = 9 + imgIdx;
             const colNum = colIndex0 + 1;
             const colObj = sheet.getColumn(colNum);
@@ -983,29 +992,71 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
               };
             }
             try {
-              const dims = await new Promise<{ width: number; height: number }>(
-                (resolve) => {
-                  const imgEl = new window.Image();
-                  imgEl.onload = () => {
-                    const nw = imgEl.naturalWidth || 160;
-                    const nh = imgEl.naturalHeight || 110;
-                    const scale = Math.min(180 / nw, 110 / nh, 1);
-                    resolve({
-                      width: Math.max(24, Math.round(nw * scale)),
-                      height: Math.max(24, Math.round(nh * scale)),
-                    });
+              const prepared = await new Promise<{
+                width: number;
+                height: number;
+                base64: string;
+                extension: 'png' | 'jpeg' | 'gif';
+              }>((resolve) => {
+                const imgEl = new window.Image();
+                imgEl.onload = () => {
+                  const nw = imgEl.naturalWidth || 160;
+                  const nh = imgEl.naturalHeight || 110;
+                  const scale = Math.min(180 / nw, 110 / nh, 1);
+                  const dims = {
+                    width: Math.max(24, Math.round(nw * scale)),
+                    height: Math.max(24, Math.round(nh * scale)),
                   };
-                  imgEl.onerror = () => resolve({ width: 160, height: 110 });
-                  imgEl.src = base64Data;
-                }
-              );
+                  if (isNativeExcelExt) {
+                    resolve({
+                      ...dims,
+                      base64: rawDataUrl,
+                      extension:
+                        extRaw === 'jpg'
+                          ? 'jpeg'
+                          : (extRaw as 'png' | 'jpeg' | 'gif'),
+                    });
+                    return;
+                  }
+                  try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = nw;
+                    canvas.height = nh;
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                      ctx.drawImage(imgEl, 0, 0);
+                      resolve({
+                        ...dims,
+                        base64: canvas.toDataURL('image/png'),
+                        extension: 'png',
+                      });
+                      return;
+                    }
+                  } catch {
+                    // fallback below
+                  }
+                  resolve({
+                    ...dims,
+                    base64: rawDataUrl,
+                    extension: 'png',
+                  });
+                };
+                imgEl.onerror = () =>
+                  resolve({
+                    width: 160,
+                    height: 110,
+                    base64: rawDataUrl,
+                    extension: 'png',
+                  });
+                imgEl.src = rawDataUrl;
+              });
               const imageId = workbook.addImage({
-                base64: base64Data,
-                extension: ext,
+                base64: prepared.base64,
+                extension: prepared.extension,
               });
               sheet.addImage(imageId, {
                 tl: { col: colIndex0, row: rowIndex0 },
-                ext: dims,
+                ext: { width: prepared.width, height: prepared.height },
               });
             } catch {
               // ignore unsupported image format
@@ -1255,12 +1306,20 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     setNotes((prev) =>
       prev.map((n) => (n.id === note.id ? { ...n, is_starred: nextStar } : n))
     );
-    const { data: updated } = await supabase
+    const { data: updated, error } = await supabase
       .from('notes')
       .update({ is_starred: nextStar })
       .eq('id', note.id)
       .select('updated_at')
       .single();
+    if (error) {
+      await showAlert({
+        title: '중요 표시 변경 실패',
+        message: formatErrorMessage(error),
+      });
+      await loadData();
+      return;
+    }
     if (note.is_read && updated?.updated_at) {
       await setDeviceNotesRead(
         supabase,
@@ -1359,10 +1418,22 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const handleBulkRestore = async () => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    await supabase
+    const readIds = new Set(
+      notes.filter((n) => ids.includes(n.id) && n.is_read).map((n) => n.id)
+    );
+    const { data: updatedRows } = await supabase
       .from('notes')
       .update({ is_deleted: false, deleted_at: null })
-      .in('id', ids);
+      .in('id', ids)
+      .select('id, updated_at');
+    if (readIds.size > 0 && updatedRows && updatedRows.length > 0) {
+      const readItems = updatedRows
+        .filter((r) => readIds.has(r.id) && r.updated_at)
+        .map((r) => ({ id: r.id, version: r.updated_at }));
+      if (readItems.length > 0) {
+        await setDeviceNotesRead(supabase, userId, readItems, true);
+      }
+    }
     setSelectedIds(new Set());
     await loadData();
   };
@@ -1494,10 +1565,20 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   };
 
   const handleRestoreSingleNote = async (note: NoteWithDetails) => {
-    await supabase
+    const { data: updated } = await supabase
       .from('notes')
       .update({ is_deleted: false, deleted_at: null })
-      .eq('id', note.id);
+      .eq('id', note.id)
+      .select('updated_at')
+      .single();
+    if (note.is_read && updated?.updated_at) {
+      await setDeviceNotesRead(
+        supabase,
+        userId,
+        [{ id: note.id, version: updated.updated_at }],
+        true
+      );
+    }
     handleCloseReader();
     await loadData();
   };
@@ -1537,6 +1618,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
 
   const saveNote = useCallback(
     async (asDraft: boolean, isAutoSave = false) => {
+      if (savingLockRef.current) return false;
       const cur = latestDraftRef.current;
       const curTitle = isAutoSave ? cur.title : draftTitle;
       const curContent = isAutoSave ? cur.content : draftContent;
@@ -1549,6 +1631,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       }
       const title = curTitle.trim() || '제목 없음';
 
+      savingLockRef.current = true;
       if (isAutoSave) {
         try {
           localStorage.setItem(
@@ -1762,6 +1845,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         }
         return false;
       } finally {
+        savingLockRef.current = false;
         if (!isAutoSave) setSaving(false);
       }
     },
@@ -3630,6 +3714,14 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 {activeNote.content ? (
                   isHtmlContent(activeNote.content) ? (
                     <div
+                      onClick={(e) => {
+                        const anchor = (e.target as HTMLElement).closest('a');
+                        const href = anchor?.getAttribute('href');
+                        if (anchor && href) {
+                          e.preventDefault();
+                          setExternalLinkConfirmHref(href);
+                        }
+                      }}
                       className="mt-6 print:mt-3 text-[14px] leading-relaxed text-slate-800 dark:text-slate-200 print:text-slate-900 break-words [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:border-l-4 [&_blockquote]:border-[#148F77] [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded-lg [&_img]:my-2 [&_table]:border-collapse [&_table]:max-w-full [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_td]:border [&_td]:border-slate-300 [&_td]:px-2.5 [&_td]:py-1.5"
                       dangerouslySetInnerHTML={{
                         __html: sanitizeHtml(activeNote.content),
@@ -4649,6 +4741,11 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
           </div>
         </div>
       )}
+
+      <ExternalLinkModal
+        href={externalLinkConfirmHref}
+        onClose={() => setExternalLinkConfirmHref(null)}
+      />
     </AppShell>
   );
 }
