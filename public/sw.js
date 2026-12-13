@@ -39,6 +39,9 @@ self.addEventListener('push', (event) => {
       body: data.body,
       icon: '/icons/icon.svg',
       badge: '/icons/icon.svg',
+      tag: data.url || 'web-note-push',
+      renotify: true,
+      vibrate: [150, 50, 150],
       data: { url: data.url },
     })
   );

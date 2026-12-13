@@ -77,7 +77,11 @@ export async function sendPushNotificationToUser(
               auth: sub.auth,
             },
           },
-          message
+          message,
+          {
+            TTL: 86400,
+            urgency: 'high',
+          }
         );
         sent += 1;
       } catch (err: unknown) {

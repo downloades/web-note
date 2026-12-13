@@ -26,6 +26,7 @@ import {
 import type { Folder } from '@/types/database';
 import { cn, formatBytes, STORAGE_LIMIT_BYTES } from '@/lib/utils';
 import { createClient } from '@/lib/supabase/client';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 export interface SidebarCounts {
   all: number;
@@ -70,6 +71,8 @@ export function AppShell({
   const router = useRouter();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [tabletCollapsed, setTabletCollapsed] = useState(false);
+
+  useBackHandler(drawerOpen, () => setDrawerOpen(false));
 
   const storagePercent = Math.min(
     100,

@@ -35,6 +35,7 @@ import {
 import { AppShell, type SidebarCounts } from '@/components/AppShell';
 import { FolderManageModal } from '@/components/FolderManageModal';
 import { useDialog } from '@/components/DialogProvider';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 type FilterTab = 'all' | 'image' | 'document' | 'other';
 type SortField = 'date' | 'size' | 'name';
@@ -87,6 +88,14 @@ export function AttachmentsWorkspace({
   const [zipOnlySelected, setZipOnlySelected] = useState(false);
   const [zipDownloading, setZipDownloading] = useState(false);
   const [zipProgress, setZipProgress] = useState(0);
+
+  useBackHandler(Boolean(previewUrl), () => {
+    setPreviewUrl(null);
+    setPreviewName('');
+  });
+  useBackHandler(zipModalOpen, () => {
+    if (!zipDownloading) setZipModalOpen(false);
+  });
 
   const loadData = useCallback(async () => {
     setLoadError(null);

@@ -325,7 +325,7 @@ export function SettingsWorkspace({
   };
 
   const handleClearDrafts = async () => {
-    const draftNotes = notes.filter((n) => n.is_draft);
+    const draftNotes = notes.filter((n) => !n.is_deleted && n.is_draft);
     if (draftNotes.length === 0) {
       setActionMsg('임시보관함이 이미 비어 있습니다.');
       return;
@@ -347,6 +347,33 @@ export function SettingsWorkspace({
     const ids = draftNotes.map((d) => d.id);
     await supabase.from('notes').delete().in('id', ids);
     setActionMsg(`임시보관함 ${draftNotes.length}개 항목을 비웠습니다.`);
+    await loadData();
+  };
+
+  const handleClearTrash = async () => {
+    const trashedNotes = notes.filter((n) => Boolean(n.is_deleted));
+    if (trashedNotes.length === 0) {
+      setActionMsg('휴지통이 이미 비어 있습니다.');
+      return;
+    }
+    const confirmed = await showConfirm({
+      title: '휴지통 비우기',
+      message: `휴지통의 ${trashedNotes.length}개 쪽지와 첨부파일을 영구 삭제할까요?\n삭제 후에는 복구할 수 없습니다.`,
+      confirmLabel: '비우기',
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    const paths = trashedNotes.flatMap((n) =>
+      (n.attachments || []).map((att) => att.file_path)
+    );
+    if (paths.length > 0) {
+      await supabase.storage.from('attachments').remove(paths);
+    }
+
+    const ids = trashedNotes.map((n) => n.id);
+    await supabase.from('notes').delete().in('id', ids);
+    setActionMsg(`휴지통 ${trashedNotes.length}개 항목을 영구 삭제했습니다.`);
     await loadData();
   };
 
@@ -523,43 +550,6 @@ export function SettingsWorkspace({
                 )}
               </div>
 
-              {/* 로그인 상태 유지 */}
-              <div className="py-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 flex-1 min-w-0">
-                  <span className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm w-32 shrink-0">
-                    로그인 설정
-                  </span>
-                  <span className="text-slate-700 dark:text-slate-200 text-xs sm:text-sm">
-                    로그인 상태 유지 (30일)
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={preferences.keepSignedIn}
-                  onClick={() =>
-                    updatePreferences({
-                      keepSignedIn: !preferences.keepSignedIn,
-                    })
-                  }
-                  className={cn(
-                    'w-10 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0',
-                    preferences.keepSignedIn
-                      ? 'bg-[#148F77]'
-                      : 'bg-slate-300 dark:bg-slate-700'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'block w-5 h-5 rounded-full bg-white shadow transition-transform',
-                      preferences.keepSignedIn
-                        ? 'translate-x-4'
-                        : 'translate-x-0'
-                    )}
-                  />
-                </button>
-              </div>
-
               {/* 모든 기기에서 로그아웃 */}
               <div className="pt-3">
                 <button
@@ -620,6 +610,14 @@ export function SettingsWorkspace({
                 >
                   <Trash2 className="w-4 h-4" />
                   임시보관함 비우기 ({counts.drafts})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearTrash}
+                  className="px-3.5 py-2 rounded-lg border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs sm:text-sm font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  휴지통 비우기 ({counts.trash})
                 </button>
               </div>
 

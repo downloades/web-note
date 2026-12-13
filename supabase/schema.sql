@@ -380,6 +380,28 @@ create policy "push_subscriptions_delete_own"
 grant select, insert, update, delete on public.push_subscriptions to authenticated;
 
 -- =============================================================================
+-- 9. Supabase Realtime Publication 활성화 (실시간 PC <-> 모바일 동기화)
+-- =============================================================================
+do $$
+declare
+  t text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach t in array array['notes', 'folders', 'attachments', 'note_reads'] loop
+      if not exists (
+        select 1
+        from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = t
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', t);
+      end if;
+    end loop;
+  end if;
+end $$;
+
+-- =============================================================================
 -- 7. 휴지통 30일 경과 쪽지 자동 영구 삭제 참고 SQL
 --    (실제 스토리지 파일 포함 정리는 /api/cron/cleanup-trash 에서 수행)
 -- =============================================================================

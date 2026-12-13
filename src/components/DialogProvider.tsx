@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 export interface ConfirmOptions {
   title?: string;
@@ -75,6 +76,8 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
     resolverRef.current = null;
     if (fn) fn(result);
   }, []);
+
+  useBackHandler(Boolean(dialog), () => closeWith(false));
 
   useEffect(() => {
     if (!dialog) return;

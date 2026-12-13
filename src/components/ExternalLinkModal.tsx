@@ -2,6 +2,7 @@
 
 import React, { useEffect } from 'react';
 import { ExternalLink, X } from 'lucide-react';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 interface ExternalLinkModalProps {
   href: string | null;
@@ -16,6 +17,8 @@ export default function ExternalLinkModal({
   onEdit,
   onRemove,
 }: ExternalLinkModalProps) {
+  useBackHandler(Boolean(href), onClose);
+
   useEffect(() => {
     if (!href) return;
     const handleKeyDown = (e: KeyboardEvent) => {

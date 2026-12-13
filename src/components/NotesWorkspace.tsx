@@ -79,6 +79,7 @@ import { RichNoteEditor } from '@/components/RichNoteEditor';
 import { WebSelect } from '@/components/WebSelect';
 import { usePreferences } from '@/components/PreferencesProvider';
 import { useDialog } from '@/components/DialogProvider';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 type QuickFilter = 'all' | 'unread' | 'starred' | 'attachments';
 
@@ -307,6 +308,9 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const [isComposing, setIsComposing] = useState(
     () => searchParams.get('compose') === '1'
   );
+  const [isNewComposeSession, setIsNewComposeSession] = useState(
+    () => searchParams.get('compose') === '1'
+  );
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftContent, setDraftContent] = useState('');
@@ -370,6 +374,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const dragCounterRef = useRef(0);
   const lastSavedSignatureRef = useRef<string>('');
   const autoSavedNoteIdRef = useRef<string | null>(null);
+  const realtimeSubscribedRef = useRef(false);
   const userSwitchedBoxRef = useRef(false);
   const latestDraftRef = useRef({
     title: '',
@@ -476,15 +481,20 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadData]);
-  // PC ↔ 모바일 실시간 동기화 (Supabase Realtime)
+  // PC ↔ 모바일 실시간 동기화 (Supabase Realtime + 포커스/가시성/폴링 폴백)
   useEffect(() => {
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    realtimeSubscribedRef.current = false;
 
-    const triggerSync = () => {
+    const triggerSync = (immediate = false) => {
       if (syncTimer) clearTimeout(syncTimer);
+      if (immediate) {
+        void loadData();
+        return;
+      }
       syncTimer = setTimeout(() => {
         void loadData();
-      }, 350);
+      }, 300);
     };
 
     const channel = supabase
@@ -492,30 +502,98 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'notes' },
-        triggerSync
+        () => triggerSync(false)
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'folders' },
-        triggerSync
+        () => triggerSync(false)
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'attachments' },
-        triggerSync
+        () => triggerSync(false)
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'note_reads' },
-        triggerSync
+        () => triggerSync(false)
       )
-      .subscribe();
+      .subscribe((status) => {
+        realtimeSubscribedRef.current = status === 'SUBSCRIBED';
+      });
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSync(true);
+      }
+    };
+    const handleOnline = () => triggerSync(true);
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('pageshow', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
+
+    // Realtime 미연결/절전 복귀 대비 백그라운드 폴링 폴백
+    let tickCount = 0;
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      tickCount += 1;
+      if (!realtimeSubscribedRef.current || tickCount % 6 === 0) {
+        void loadData();
+      }
+    }, 5000);
 
     return () => {
       if (syncTimer) clearTimeout(syncTimer);
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('pageshow', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
+      realtimeSubscribedRef.current = false;
       void supabase.removeChannel(channel);
     };
   }, [supabase, userId, loadData]);
+
+  // 이미 알림 권한이 허용된 기기의 푸시 구독 정보 자동 동기화
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window) ||
+      Notification.permission !== 'granted'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (!sub || cancelled) return;
+        const json = sub.toJSON();
+        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return;
+        await fetch('/api/push/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: json.keys,
+          }),
+        });
+      } catch {
+        // ignore silent push sync errors
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   const startNewCompose = useCallback(() => {
     const defaultFolder = folders.some((f) => f.id === activeBox)
@@ -523,6 +601,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       : '';
     autoSavedNoteIdRef.current = null;
     setSaveDone(false);
+    setIsNewComposeSession(true);
     setEditingNoteId(null);
     setDraftTitle('');
     setDraftContent('');
@@ -784,6 +863,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const startEditNote = (note: NoteWithDetails) => {
     autoSavedNoteIdRef.current = null;
     setSaveDone(false);
+    setIsNewComposeSession(false);
     setEditingNoteId(note.id);
     setDraftTitle(note.title);
     setDraftContent(note.content);
@@ -802,6 +882,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
   const startDuplicateNote = (note: NoteWithDetails) => {
     setSaveDone(false);
     autoSavedNoteIdRef.current = null;
+    setIsNewComposeSession(true);
     setEditingNoteId(null);
     setDraftTitle(note.title ? `${note.title} (복사본)` : '');
     setDraftContent(note.content || '');
@@ -1109,6 +1190,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
         setShareModalOpen(false);
         setNoteCopied(false);
         setSaveDone(false);
+        setIsNewComposeSession(false);
         setIsComposing(false);
         setActiveNoteId(note.id);
         setReaderOpen(true);
@@ -1135,11 +1217,26 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
     setPrintPreviewOpen(false);
     setShareModalOpen(false);
     setSaveDone(false);
+    setIsNewComposeSession(false);
     setIsComposing(false);
     setReaderOpen(false);
     setActiveNoteId(null);
     setMobileView('list');
   }, []);
+
+  // 모바일 자체 뒤로가기 버튼 대응 (모달/에디터/열람 화면 순차 닫기)
+  useBackHandler(readerOpen, () => guardUnsavedCompose(handleCloseReader));
+  useBackHandler(Boolean(pendingAction), () => setPendingAction(null));
+  useBackHandler(shareModalOpen, () => setShareModalOpen(false));
+  useBackHandler(Boolean(previewUrl), () => {
+    setPreviewUrl(null);
+    setPreviewName('');
+  });
+  useBackHandler(shortcutsModalOpen, () => setShortcutsModalOpen(false));
+  useBackHandler(printPreviewOpen, () => setPrintPreviewOpen(false));
+  useBackHandler(excelModalOpen, () => {
+    if (!excelExporting) setExcelModalOpen(false);
+  });
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1710,9 +1807,9 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
           if (error) throw error;
           if (!data) throw new Error('저장된 쪽지 ID를 확인할 수 없습니다.');
           noteId = data.id;
-          setEditingNoteId(noteId);
           latestDraftRef.current.editingNoteId = noteId;
           if (isAutoSave) {
+            setEditingNoteId(noteId);
             autoSavedNoteIdRef.current = noteId;
           }
         }
@@ -1787,12 +1884,18 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
             await clearAllDeviceReadsForNote(supabase, noteId);
           }
           // 명시적 저장/임시저장 시 자동저장 임시 추적 해제
+          const wasAutoSavedDraft =
+            Boolean(curEditingId) && autoSavedNoteIdRef.current === curEditingId;
+          const wasExistingDraft =
+            Boolean(curEditingId) &&
+            notes.some((n) => n.id === curEditingId && n.is_draft);
           autoSavedNoteIdRef.current = null;
           try {
             localStorage.removeItem('web-note-autosave-backup-v1');
           } catch {
             // ignore
           }
+          setIsNewComposeSession(false);
           setIsComposing(false);
           if (noteId) setActiveNoteId(noteId);
           setReaderOpen(true);
@@ -1801,8 +1904,10 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
             setActiveBox('drafts');
           } else {
             setSaveDone(true);
-            if (!curEditingId && noteId) {
-              // 새 쪽지 저장 시 본인의 다른 구독 기기(PC/모바일)에 Web Push 발송
+            if (noteId) {
+              const isNewOrDraftPublish =
+                !curEditingId || wasAutoSavedDraft || wasExistingDraft;
+              // 새 쪽지 저장 또는 쪽지 수정 시 본인의 다른 구독 기기(PC/모바일)에 Web Push 발송
               void (async () => {
                 try {
                   let excludeEndpoint: string | undefined;
@@ -1818,8 +1923,11 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                   await fetch('/api/push/notify', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
+                    keepalive: true,
                     body: JSON.stringify({
-                      title: 'Web Note · 새 쪽지',
+                      title: isNewOrDraftPublish
+                        ? 'Web Note · 새 쪽지'
+                        : 'Web Note · 쪽지 수정',
                       body: title,
                       url: `/notes?noteId=${noteId}`,
                       excludeEndpoint,
@@ -1855,6 +1963,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       draftFolderId,
       draftStarred,
       editingNoteId,
+      notes,
       queuedFiles,
       supabase,
       userId,
@@ -2167,7 +2276,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
       mobileHeaderTitle={
         mobileView === 'detail'
           ? isComposing
-            ? editingNoteId
+            ? editingNoteId && !isNewComposeSession
               ? '쪽지 수정'
               : '새 쪽지 쓰기'
             : activeNote?.title || activeBoxLabel
@@ -3020,7 +3129,7 @@ export function NotesWorkspace({ userId, userEmail }: NotesWorkspaceProps) {
                 <div className="flex items-center justify-between gap-3 pb-3">
                   <div className="flex items-center gap-3 flex-wrap">
                     <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                      {editingNoteId ? '쪽지 수정' : '쪽지 쓰기'}
+                      {editingNoteId && !isNewComposeSession ? '쪽지 수정' : '쪽지 쓰기'}
                     </h2>
                     <button
                       type="button"

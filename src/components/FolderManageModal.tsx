@@ -17,6 +17,7 @@ import {
 import type { Folder } from '@/types/database';
 import { FOLDER_COLORS, cn } from '@/lib/utils';
 import { useDialog } from '@/components/DialogProvider';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 interface FolderManageModalProps {
   open: boolean;
@@ -118,6 +119,8 @@ export function FolderManageModal({
   const [dragPosition, setDragPosition] = useState<'top' | 'bottom'>('top');
 
   const { showConfirm } = useDialog();
+
+  useBackHandler(open, onClose);
 
   useEffect(() => {
     if (!open) return;

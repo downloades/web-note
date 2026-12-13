@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { cn, isHtmlContent, stripHtml } from '@/lib/utils';
 import ExternalLinkModal from '@/components/ExternalLinkModal';
+import { useBackHandler } from '@/lib/useBackHandler';
 
 interface TableCellCoord {
   cell: HTMLTableCellElement;
@@ -472,6 +473,10 @@ export function RichNoteEditor({
     action: 'backspace' | 'delete' | 'cut';
   } | null>(null);
   const [textModeWarningOpen, setTextModeWarningOpen] = useState(false);
+
+  useBackHandler(linkModalOpen, () => setLinkModalOpen(false));
+  useBackHandler(Boolean(linkDeleteConfirm), () => setLinkDeleteConfirm(null));
+  useBackHandler(textModeWarningOpen, () => setTextModeWarningOpen(false));
 
   // 최근 기호 불러오기
   useEffect(() => {
