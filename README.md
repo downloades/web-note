@@ -2,7 +2,7 @@
 
 > **[English](#web-note) | [한국어 (Korean)](#-web-note-한국어-안내)**
 
-A private, single-user personal web note and memo workspace synchronized across PC and mobile. Built with **Next.js 16 (App Router + Turbopack)**, **React 19**, **Supabase** (Auth, PostgreSQL with RLS, Storage), **Tailwind CSS v4**, and **PWA** support.
+A private, single-user personal web note and memo workspace synchronized across PC and mobile. Built with **Next.js 16 (App Router + Turbopack)**, **React 19**, **Supabase** (Auth, PostgreSQL with RLS, Storage), **Tailwind CSS v4**, and **PWA** support. The application interface, HTML metadata (`lang="ko"`), and system messages are built in **Korean**.
 
 ---
 
@@ -173,7 +173,7 @@ Open [http://localhost:3000](http://localhost:3000) (or `http://127.0.0.1:3000`)
 
 > **[English](#web-note) | [한국어 (Korean)](#-web-note-한국어-안내)**
 
-PC와 모바일에서 실시간으로 동기화되는 **1인 전용 개인용 웹 쪽지 및 메모 워크스페이스**입니다. **Next.js 16 (App Router + Turbopack)**, **React 19**, **Supabase** (Auth, RLS 기반 PostgreSQL, Storage), **Tailwind CSS v4**, 그리고 **PWA**를 기반으로 구축되었습니다.
+PC와 모바일에서 실시간으로 동기화되는 **1인 전용 개인용 웹 쪽지 및 메모 워크스페이스**입니다. **Next.js 16 (App Router + Turbopack)**, **React 19**, **Supabase** (Auth, RLS 기반 PostgreSQL, Storage), **Tailwind CSS v4**, 그리고 **PWA**를 기반으로 구축되었으며, 전체 사용자 인터페이스(UI), HTML 메타데이터(`lang="ko"`), 시스템 안내 메시지가 **한국어**로 제작되었습니다.
 
 ---
 
